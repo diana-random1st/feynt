@@ -22,6 +22,12 @@ final class AppSettings: ObservableObject {
     @Published var wizardCompleted: Bool {
         didSet { defaults.set(wizardCompleted, forKey: "wizardCompleted") }
     }
+    /// Low-memory mode for the models that support it (``ModelSpec/lowMemory``): the
+    /// process stays within this budget by reading experts from the SSD. Off by default,
+    /// since the ordinary mode with speculation is several times faster.
+    @Published var lowMemoryMode: LowMemoryMode {
+        didSet { defaults.set(lowMemoryMode.rawValue, forKey: "lowMemoryMode") }
+    }
     /// On by default: an app that never says it is out of date stays out of date.
     @Published var checkForUpdates: Bool {
         didSet { defaults.set(checkForUpdates, forKey: "checkForUpdates") }
@@ -35,6 +41,12 @@ final class AppSettings: ObservableObject {
         selectedModelID = defaults.string(forKey: "selectedModelID") ?? ModelCatalog.uncensored.id
         wizardCompleted = defaults.bool(forKey: "wizardCompleted")
         checkForUpdates = (defaults.object(forKey: "checkForUpdates") as? Bool) ?? true
+        // `--low-memory 4|8` on a headless run sets the mode for that run only: assigned in
+        // init, so `didSet` does not persist it over the app's own choice.
+        let override = CommandLine.arguments.firstIndex(of: "--low-memory")
+            .flatMap { CommandLine.arguments.count > $0 + 1 ? CommandLine.arguments[$0 + 1] : nil }
+            .flatMap { LowMemoryMode(rawValue: "gb" + $0) }
+        lowMemoryMode = override ?? defaults.string(forKey: "lowMemoryMode").flatMap(LowMemoryMode.init) ?? .off
     }
 
     var selectedModel: ModelSpec {
@@ -46,6 +58,30 @@ final class AppSettings: ObservableObject {
         case idleNever: return "never"
         case ..<3600: return "\(seconds / 60) min"
         default: return "\(seconds / 3600) h"
+        }
+    }
+}
+
+/// The memory budget of the low-memory mode, or off.
+enum LowMemoryMode: String, CaseIterable, Identifiable {
+    case off, gb4, gb8
+
+    var id: String { rawValue }
+
+    var budgetBytes: Int? {
+        switch self {
+        case .off: return nil
+        // Decimal gigabytes, the stricter reading of "4 GB".
+        case .gb4: return 4_000_000_000
+        case .gb8: return 8_000_000_000
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .off: return "off"
+        case .gb4: return "4 GB"
+        case .gb8: return "8 GB"
         }
     }
 }

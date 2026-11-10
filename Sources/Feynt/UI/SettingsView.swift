@@ -39,6 +39,14 @@ struct SettingsView: View {
                 }
                 Text("Unloading returns about 16 GB: the weights are released and the MLX cache is cleared.")
                     .font(.caption).foregroundStyle(.secondary)
+                Picker("Low-memory mode", selection: $settings.lowMemoryMode) {
+                    ForEach(LowMemoryMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                Text("Keeps \(ModelCatalog.uncensoredMoE.title) within 4 or 8 GB by reading its experts "
+                    + "from the SSD: 30-50 tok/s instead of 200+, text only, prompts up to 8k tokens.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("Diagnostics") {

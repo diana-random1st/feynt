@@ -26,7 +26,11 @@ struct MenuBarContent: View {
 
         Text("\(settings.selectedModel.title) — \(engine.statusText)")
 
-        Text(engine.speculative ? "Mode: speculative decoding" : "Mode: plain decoding")
+        if settings.selectedModel.lowMemory, settings.lowMemoryMode != .off {
+            Text("Mode: low memory, \(settings.lowMemoryMode.label)")
+        } else {
+            Text(engine.speculative ? "Mode: speculative decoding" : "Mode: plain decoding")
+        }
 
         if engine.loadedModels.count > 1 {
             Text("In memory: " + engine.loadedModels.map(\.title).joined(separator: ", "))
@@ -139,6 +143,21 @@ struct MenuBarContent: View {
                 }
             }
         }
+
+        Menu("Low-memory mode") {
+            ForEach(LowMemoryMode.allCases) { mode in
+                Button {
+                    settings.lowMemoryMode = mode
+                } label: {
+                    if settings.lowMemoryMode == mode {
+                        Label(mode.label, systemImage: "checkmark")
+                    } else {
+                        Text(mode.label)
+                    }
+                }
+            }
+        }
+        .disabled(engine.state.isBusy)
 
         Divider()
 

@@ -14,6 +14,12 @@ enum ToolBridge {
     /// protocol into the answer instead.
     static func format(for context: ModelContext, directory: URL?) -> ToolCallFormat {
         if let declared = context.configuration.toolCallFormat { return declared }
+        return format(directory: directory)
+    }
+
+    /// The dialect from the chat template alone, for an engine that has no MLX model
+    /// configuration to ask.
+    static func format(directory: URL?) -> ToolCallFormat {
         if let template = chatTemplate(in: directory),
             let inferred = ToolCallFormat.inferred(fromChatTemplate: template)
         {

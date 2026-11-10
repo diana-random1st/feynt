@@ -48,18 +48,23 @@ final class EngineController: ObservableObject {
     /// second would replace the first in the pool, and 20 GB would sit resident with
     /// nobody holding a reference to unload it.
     private var loads: [String: Task<Void, Never>] = [:]
-    private let makeEngine: () -> any InferenceEngine
+    private let makeEngine: (ModelSpec) -> any InferenceEngine
     private let settings: AppSettings
     private var idleTimer: Timer?
+    private var modeWatch: AnyCancellable?
 
     /// The API endpoint follows the model: it comes up when weights are resident and goes
     /// down when they are not, so a client never talks to an engine that cannot answer.
     weak var lifecycle: EngineLifecycleObserver?
 
-    init(makeEngine: @escaping () -> any InferenceEngine, settings: AppSettings) {
+    init(makeEngine: @escaping (ModelSpec) -> any InferenceEngine, settings: AppSettings) {
         self.makeEngine = makeEngine
         self.settings = settings
         startIdleTimer()
+        // One place reacts to the setting, whichever surface changed it.
+        modeWatch = settings.$lowMemoryMode.dropFirst().removeDuplicates().sink { [weak self] _ in
+            Task { @MainActor in await self?.lowMemoryModeChanged() }
+        }
     }
 
     // MARK: - Lifecycle
@@ -93,7 +98,7 @@ final class EngineController: ObservableObject {
         settings.selectedModelID = spec.id
         // No drafter in the spec means plain decode by design, not a missing download.
         let drafterDirectory = spec.drafter.flatMap(ModelResolver.installedLocation(for:))
-        let engine = makeEngine()
+        let engine = makeEngine(spec)
         do {
             try await engine.load(modelDirectory: modelDirectory, drafterDirectory: drafterDirectory)
             let isSpeculative = await engine.isSpeculative
@@ -158,6 +163,14 @@ final class EngineController: ObservableObject {
     func reload(_ spec: ModelSpec) async {
         await unload(spec)
         await load(spec)
+    }
+
+    /// The low-memory setting changed: every resident model it applies to is reloaded so
+    /// the engine behind it matches the setting.
+    func lowMemoryModeChanged() async {
+        for spec in loadedModels where spec.lowMemory {
+            await reload(spec)
+        }
     }
 
     /// Load on demand — the chat calls this so the first message just works.

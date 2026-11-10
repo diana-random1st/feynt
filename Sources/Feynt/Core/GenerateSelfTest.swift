@@ -160,6 +160,7 @@ private var probeTools: [[String: any Sendable]]? {
                 // Memory is a budget for the small model and a crash risk for the large
                 // ones, and the process footprint alone hides whether it went to live
                 // arrays or to MLX's cache of freed buffers.
+                print(String(format: "--- process footprint %.2f GB ---", footprintGB()))
                 print(String(format: "--- MLX memory: peak %.2f GB, active %.2f GB, cache %.2f GB ---",
                     Double(MLX.Memory.peakMemory) / 1e9, Double(MLX.Memory.activeMemory) / 1e9,
                     Double(MLX.Memory.cacheMemory) / 1e9))

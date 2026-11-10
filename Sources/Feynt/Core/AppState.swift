@@ -28,8 +28,14 @@ final class AppState: ObservableObject {
         // DFlash 2 drives generation; the MLXEngine handed to it is the fallback for the
         // requests its greedy loop does not serve, and it shares the same loaded weights.
         // Every resident model gets its own pair, so nothing is shared across models.
+        // The low-memory mode swaps in the SSD-streaming engine for the models it supports.
         let engine = EngineController(
-            makeEngine: { DFlashEngine(fallback: MLXEngine()) }, settings: settings)
+            makeEngine: { spec in
+                if spec.lowMemory, let budget = settings.lowMemoryMode.budgetBytes {
+                    return StreamingMoEEngine(budgetBytes: budget)
+                }
+                return DFlashEngine(fallback: MLXEngine())
+            }, settings: settings)
         let api = APIServer(engine: engine, settings: settings)
         self.settings = settings
         self.engine = engine

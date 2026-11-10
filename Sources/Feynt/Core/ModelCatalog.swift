@@ -56,6 +56,9 @@ struct ModelSpec: Identifiable, Hashable {
     var contextLimit: Int? = nil
     /// One line for an agent choosing a model through `list_models`.
     var bestFor: String = ""
+    /// Runs in the low-memory mode (experts streamed from the SSD by ``StreamingMoEEngine``)
+    /// when that is switched on. Only the 35B-A3B: the runtime is written for its shape.
+    var lowMemory: Bool = false
 
     var directoryName: String {
         repo.split(separator: "/").last.map(String.init) ?? repo
@@ -151,7 +154,8 @@ enum ModelCatalog {
         approximateBytes: 19_600_000_000,
         drafterRepo: "incoai/Qwen3.6-35B-A3B-DFlash2",
         drafterApproximateBytes: 1_053_000_000,
-        bestFor: "the default: code, agent work, long context; fastest on code (200+ tok/s with speculation)")
+        bestFor: "the default: code, agent work, long context; fastest on code (200+ tok/s with speculation)",
+        lowMemory: true)
 
     /// The one that fits in 8 GB: the whole process, weights and context, stays under it.
     /// For summaries and log digging on a machine that has to keep its memory for

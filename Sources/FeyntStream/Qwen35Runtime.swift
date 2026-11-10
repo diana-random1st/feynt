@@ -125,6 +125,19 @@ public final class Qwen35Runtime: @unchecked Sendable {
 
     public static func isAttention(_ layer: Int) -> Bool { (layer + 1) % 4 == 0 }
 
+    /// Expert slots per layer that keep the whole process inside `budgetBytes` with
+    /// `maxContext` tokens of KV written. Everything but the slots is fixed: the resident
+    /// core (1.39 GB), DeltaNet conv and recurrent state (30 layers, 2.2 MB each), fp32 KV
+    /// for 10 attention layers (40 KB a token) and the process around them. One slot is one
+    /// expert in each of 40 layers, 70.8 MB.
+    public static func slotsPerLayer(budgetBytes: Int, maxContext: Int, processBytes: Int) -> Int {
+        let resident = 1_390_000_000
+        let states = 30 * (3 * 8192 * 4 + 32 * 128 * 128 * 4)
+        let kv = 10 * 2 * 2 * 256 * 4 * maxContext
+        let perSlot = 40 * 1_769_472
+        return max(8, (budgetBytes - resident - states - kv - processBytes) / perSlot)
+    }
+
     /// Bytes this runtime holds for weights and expert slots (activations and caches aside).
     public var weightBytes: Int { resident.byteCount + caches.reduce(0) { $0 + $1.buffer.length } }
 

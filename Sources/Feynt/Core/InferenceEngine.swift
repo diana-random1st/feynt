@@ -90,6 +90,8 @@ enum EngineError: LocalizedError {
     case loadFailed(String)
     case contextTooLong(prompt: Int, reply: Int, limit: Int)
     case noVision
+    /// A request the active engine cannot serve; the text names what and why.
+    case unsupported(String)
 
     var errorDescription: String? {
         switch self {
@@ -102,6 +104,9 @@ enum EngineError: LocalizedError {
         case .noVision:
             return "This model cannot read images: its checkpoint has no vision tower, or the "
                 + "tower did not load (Feynt's log has the reason)."
+        case .unsupported(let what):
+            return "This mode does not support \(what). Switch the low-memory mode off in "
+                + "Settings for this request."
         case .contextTooLong(let prompt, let reply, let limit):
             return "The prompt is \(prompt) tokens and the reply may take \(reply) more, but this "
                 + "model is limited to \(limit) tokens to stay within its memory budget. Shorten "
