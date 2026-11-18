@@ -2,7 +2,7 @@
 build/
 .DS_Store
 
-# Локальная обвязка рабочего процесса, не часть продукта
+# Local workflow tooling, not part of the product
 .s5d/
 .mcp.json
 .claude/

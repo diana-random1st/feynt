@@ -25,9 +25,9 @@ struct ChatView: View {
     private var modelBar: some View {
         HStack(spacing: 10) {
             Menu {
-                // Только скачанные: в окне, где идёт разговор, выбор модели должен
-                // переключать, а не начинать часовую загрузку. Всё остальное — в окне
-                // моделей, где для этого есть место и прогресс.
+                // Downloaded models only: in the window with the conversation, picking a
+                // model should switch to it, not start an hour-long download. Everything
+                // else lives in the models window, which has room and a progress bar.
                 ForEach(ModelCatalog.all.filter(ModelResolver.isPresent)) { spec in
                     Button {
                         state.switchModel(to: spec)

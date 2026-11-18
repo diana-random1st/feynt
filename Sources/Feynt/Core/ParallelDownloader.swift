@@ -34,9 +34,9 @@ actor ParallelDownloader {
         }
     }
 
-    /// Куски по 8 МБ, а не по 32: счётчик докладывает по завершённому куску, и на
-    /// медленном канале тридцать два мегабайта — это минуты неподвижного «0 MB», которые
-    /// невозможно отличить от зависшей загрузки.
+    /// 8 MB chunks, not 32: progress is reported per finished chunk, and on a slow link
+    /// thirty-two megabytes means minutes of a frozen "0 MB" that cannot be told apart from
+    /// a stalled download.
     private static let chunkBytes = 8 << 20
     private static let inFlight = 8
 

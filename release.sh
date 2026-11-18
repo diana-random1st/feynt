@@ -44,7 +44,7 @@ else
     echo "WARNING: no dSYM at $DSYM - a crash in $VERSION will not be symbolicatable" >&2
 fi
 
-# Приложение получает свой билет ДО того, как попадёт в DMG.
+# The app gets its own ticket BEFORE it goes into the DMG.
 echo "== app ticket"
 ZIP="$ROOT/build/Feynt-app.zip"
 rm -f "$ZIP"
