@@ -34,7 +34,13 @@ final class AppState: ObservableObject {
                 if spec.lowMemory, let budget = settings.lowMemoryMode.budgetBytes {
                     return StreamingMoEEngine(budgetBytes: budget)
                 }
-                return DFlashEngine(fallback: MLXEngine())
+                // A declared adapter that is not on disk still gets a path, so loading fails
+                // with its name instead of the base model answering under the adapter's.
+                let adapter = spec.adapter.map {
+                    ModelResolver.installedLocation(for: $0) ?? ModelResolver.candidates(for: $0)[0]
+                }
+                return DFlashEngine(
+                    fallback: MLXEngine(), drafterKind: spec.drafterKind, adapterDirectory: adapter)
             }, settings: settings)
         let api = APIServer(engine: engine, settings: settings)
         self.settings = settings

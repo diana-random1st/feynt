@@ -35,13 +35,24 @@ actor DFlashEngine: InferenceEngine {
     /// in the app. Four conversations, capped so they cannot crowd out the weights.
     private var prefixCache = PrefixCache(slots: 4, byteLimit: 12 << 30)
 
-    init(fallback: MLXEngine = MLXEngine()) {
+    /// Which kind of drafter `load` gets, and an optional LoRA to apply (from the spec).
+    private let drafterKind: DrafterKind
+    private let adapterDirectory: URL?
+    /// The external-draft loop, when the drafter is a complete model rather than DFlash.
+    private var external: ExternalDraftGenerator?
+    /// Tokens the external draft proposes per round: seven plus the pending token fill one
+    /// eight-row tile of the small-M verify kernel.
+    private static let externalDraftTokens = 7
+
+    init(fallback: MLXEngine = MLXEngine(), drafterKind: DrafterKind = .dflash, adapterDirectory: URL? = nil) {
         self.fallback = fallback
+        self.drafterKind = drafterKind
+        self.adapterDirectory = adapterDirectory
     }
 
     var isLoaded: Bool { context != nil }
     /// A drafter can be present but unusable, so this reports whether the loop is really wired.
-    var isSpeculative: Bool { generator != nil }
+    var isSpeculative: Bool { generator != nil || external != nil }
 
     // MARK: - Loading
 
@@ -71,8 +82,28 @@ actor DFlashEngine: InferenceEngine {
         await fallback.adopt(context: loaded)
         // A snapshot is only valid for the model it was taken from.
         prefixCache = PrefixCache(slots: 4, byteLimit: 12 << 30)
-        generator = Self.makeGenerator(
-            context: loaded, drafterDirectory: drafterDirectory, prefixCache: prefixCache)
+        switch drafterKind {
+        case .dflash:
+            generator = Self.makeGenerator(
+                context: loaded, drafterDirectory: drafterDirectory, prefixCache: prefixCache)
+        case .external:
+            external = Self.makeExternal(context: loaded, drafterDirectory: drafterDirectory)
+        }
+        // After the drafter: both loops swap the target's layers for the small-M kernel,
+        // and a swap after the adapter would replace the adapted layers and drop it.
+        if let adapterDirectory {
+            guard let target = Self.textModel(loaded) else {
+                throw EngineError.loadFailed("the adapter needs a Qwen3.5-family target")
+            }
+            do {
+                let count = try LoRAAdapter.apply(
+                    directory: adapterDirectory, to: target, renaming: (from: "model.language_model.", to: "model."))
+                AppLog.write("applied adapter \(adapterDirectory.lastPathComponent) to \(count) layers")
+            } catch {
+                // A model sold as adapted must not quietly answer as the base model.
+                throw EngineError.loadFailed("adapter \(adapterDirectory.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
         vision = await Self.loadVision(directory: modelDirectory, text: loaded)
     }
 
@@ -212,6 +243,34 @@ actor DFlashEngine: InferenceEngine {
         }
     }
 
+    private static func textModel(_ context: ModelContext) -> Qwen35TextModel? {
+        context.model as? Qwen35TextModel ?? (context.model as? Qwen35Model)?.languageModel
+    }
+
+    /// Never fatal, like ``makeGenerator``: without its draft the model still answers.
+    private static func makeExternal(context: ModelContext, drafterDirectory: URL?) -> ExternalDraftGenerator? {
+        guard let drafterDirectory, ModelResolver.isInstalled(drafterDirectory) else {
+            AppLog.write("external draft skipped: none on disk; speculation off")
+            return nil
+        }
+        guard let target = textModel(context) else {
+            AppLog.write("target \(type(of: context.model)) is not Qwen3.5-family; speculation off")
+            return nil
+        }
+        do {
+            let started = Date()
+            let draft = try ExternalDraftGenerator.loadDraft(directory: drafterDirectory)
+            let swapped = enableSmallMQuantizedMatmul(in: target)
+            AppLog.write(String(
+                format: "loaded external draft %@ (4-bit) in %.1fs, %d drafts a round, small-M on %d layers",
+                drafterDirectory.lastPathComponent, Date().timeIntervalSince(started), externalDraftTokens, swapped))
+            return ExternalDraftGenerator(target: target, draft: draft, draftTokens: externalDraftTokens)
+        } catch {
+            AppLog.write("external draft unusable (\(error.localizedDescription)); speculation off")
+            return nil
+        }
+    }
+
     /// Every source the MLX loop consults, so a stop the fallback honours is honoured here too.
     private static func stopTokens(for context: ModelContext) -> Set<Int> {
         var ids = context.configuration.eosTokenIds
@@ -225,9 +284,10 @@ actor DFlashEngine: InferenceEngine {
     // MARK: - Unloading
 
     func unload() async {
-        guard context != nil || generator != nil else { return }
+        guard context != nil || generator != nil || external != nil else { return }
         context = nil
         generator = nil
+        external = nil
         stopTokens = []
         if let vision {
             await vision.unload()
@@ -256,7 +316,7 @@ actor DFlashEngine: InferenceEngine {
         // The DFlash loop accepts a draft when it matches the target's argmax; speculative
         // sampling is not implemented yet, so anything but greedy has to take the MLX path or
         // the requested temperature would be silently ignored.
-        guard let generator, options.temperature <= 0, options.responseFormat == nil else {
+        guard generator != nil || external != nil, options.temperature <= 0, options.responseFormat == nil else {
             return try await fallback.generate(turns: turns, options: options)
         }
 
@@ -288,8 +348,7 @@ actor DFlashEngine: InferenceEngine {
         // acceptance rather than on the presence of tools.
         let toolFormat = context.configuration.toolCallFormat ?? .json
         let tools = options.tools
-        let raw = generator.stream(
-            prompt: prompt, maximumTokens: options.maxTokens, stopTokens: stops)
+        let raw = decode(prompt: prompt, maximumTokens: options.maxTokens, stopTokens: stops)
 
         return AsyncStream<EngineEvent> { continuation in
             let task = Task {
@@ -336,8 +395,7 @@ actor DFlashEngine: InferenceEngine {
                             continuation.yield(item)
                         }
                         for item in splitter.finish() { continuation.yield(item) }
-                        continuation.yield(
-                            .finished(Self.stats(from: statistics, promptTokens: prompt.count)))
+                        continuation.yield(.finished(statistics))
                     case .failed(let reason):
                         AppLog.write("dflash generation failed: \(reason)")
                         for item in splitter.finish() { continuation.yield(item) }
@@ -350,6 +408,72 @@ actor DFlashEngine: InferenceEngine {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Token ids from whichever loop this model drafts with, and one closing event.
+    private enum DecodeEvent: Sendable {
+        case token(Int)
+        case finished(GenerationStats)
+        case failed(String)
+    }
+
+    private func decode(prompt: [Int], maximumTokens: Int, stopTokens: Set<Int>) -> AsyncStream<DecodeEvent> {
+        let (stream, continuation) = AsyncStream<DecodeEvent>.makeStream()
+        if let generator {
+            let task = Task {
+                for await event in generator.stream(
+                    prompt: prompt, maximumTokens: maximumTokens, stopTokens: stopTokens)
+                {
+                    switch event {
+                    case .token(let id): continuation.yield(.token(id))
+                    case .finished(let statistics):
+                        continuation.yield(.finished(Self.stats(from: statistics, promptTokens: prompt.count)))
+                    case .failed(let reason): continuation.yield(.failed(reason))
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        } else if let external {
+            let cancelled = CancelSignal()
+            // The loop blocks on the GPU between tokens, so it runs on a thread of its own.
+            let thread = Thread {
+                do {
+                    let statistics = try external.generate(
+                        prompt: prompt, maximumTokens: maximumTokens, stopTokens: stopTokens,
+                        isCancelled: { cancelled.isSet }, onToken: { continuation.yield(.token($0)) })
+                    continuation.yield(.finished(Self.stats(from: statistics, promptTokens: prompt.count)))
+                } catch {
+                    continuation.yield(.failed(error.localizedDescription))
+                }
+                continuation.finish()
+            }
+            thread.qualityOfService = .userInitiated
+            continuation.onTermination = { _ in cancelled.set() }
+            thread.start()
+        } else {
+            continuation.finish()
+        }
+        return stream
+    }
+
+    private static func stats(
+        from statistics: ExternalDraftGenerator.Statistics, promptTokens: Int
+    ) -> GenerationStats {
+        var stats = GenerationStats()
+        stats.generatedTokens = statistics.tokens
+        stats.promptTokens = promptTokens
+        let decodeSeconds = statistics.seconds - statistics.prefillSeconds
+        if decodeSeconds > 0 { stats.tokensPerSecond = Double(statistics.tokens) / decodeSeconds }
+        if statistics.prefillSeconds > 0 {
+            stats.promptTokensPerSecond = Double(promptTokens) / statistics.prefillSeconds
+        }
+        stats.acceptedPerStep = statistics.meanAccepted
+        stats.speculative = true
+        stats.draftSeconds = statistics.draftSeconds
+        stats.verifySeconds = statistics.verifySeconds
+        stats.roundCount = statistics.rounds
+        return stats
     }
 
     private static func stats(
@@ -378,4 +502,12 @@ actor DFlashEngine: InferenceEngine {
         stats.roundCount = statistics.roundCount
         return stats
     }
+}
+
+/// Set from any thread, read by a decode loop between tokens.
+private final class CancelSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.lock(); value = true; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
 }

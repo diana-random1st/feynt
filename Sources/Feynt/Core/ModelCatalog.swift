@@ -38,6 +38,14 @@ import Foundation
 /// and acceptance that says so. A drafter has to be trained against the weights it drafts
 /// for, which is why the two 27Bs share `incoai/Qwen3.8-27B-DFlash2`.
 
+/// How a model's drafter proposes tokens.
+enum DrafterKind: Hashable {
+    /// A DFlash block drafter: one forward proposes a whole block.
+    case dflash
+    /// A complete model drafting one token per forward (``ExternalDraftGenerator``).
+    case external
+}
+
 struct ModelSpec: Identifiable, Hashable {
     let id: String
     let title: String
@@ -56,6 +64,12 @@ struct ModelSpec: Identifiable, Hashable {
     var contextLimit: Int? = nil
     /// One line for an agent choosing a model through `list_models`.
     var bestFor: String = ""
+    /// What the drafter is: a DFlash block drafter, or a complete model that drafts one
+    /// token per forward (``ExternalDraftGenerator``).
+    var drafterKind: DrafterKind = .dflash
+    /// A PEFT LoRA applied on top of the weights at load (``LoRAAdapter``); `nil` for none.
+    var adapterRepo: String? = nil
+    var adapterApproximateBytes: Int64 = 0
     /// Runs in the low-memory mode (experts streamed from the SSD by ``StreamingMoEEngine``)
     /// when that is switched on. Only the 35B-A3B: the runtime is written for its shape.
     var lowMemory: Bool = false
@@ -77,12 +91,26 @@ struct ModelSpec: Identifiable, Hashable {
             drafterApproximateBytes: drafterApproximateBytes)
     }
 
-    /// Everything this model needs on disk: itself, and the drafter if it has one.
-    var artifacts: [ModelSpec] { [self] + (drafter.map { [$0] } ?? []) }
+    /// The adapter as its own downloadable spec, or `nil` for a model without one.
+    var adapter: ModelSpec? {
+        guard let adapterRepo else { return nil }
+        return ModelSpec(
+            id: "\(id).adapter",
+            title: "Adapter for \(title)",
+            subtitle: "LoRA adapter",
+            repo: adapterRepo,
+            approximateBytes: adapterApproximateBytes,
+            drafterRepo: nil,
+            drafterApproximateBytes: 0)
+    }
+
+    /// Everything this model needs on disk: itself, its drafter and its adapter.
+    var artifacts: [ModelSpec] { [self] + [drafter, adapter].compactMap { $0 } }
 
     /// Bytes a fresh download costs.
     var totalApproximateBytes: Int64 {
         approximateBytes + (drafterRepo == nil ? 0 : drafterApproximateBytes)
+            + (adapterRepo == nil ? 0 : adapterApproximateBytes)
     }
 }
 
@@ -207,7 +235,51 @@ enum ModelCatalog {
         contextLimit: 120_000,
         bestFor: "the fastest: summarise, extract JSON, classify, short lookups; give it the files rather than asking it to search")
 
-    static let all: [ModelSpec] = [uncensoredMoE, uncensored, stock, small, tiny]
+    /// The same Qwen3.8-27B with NVIDIA's external draft instead of DFlash 2: a complete
+    /// Qwen3.5-4B trained on the target's outputs, drafting one token per forward.
+    ///
+    /// It guesses far better and each round costs more. Greedy, measured 2026-11-18 on the
+    /// same target, accepted per round (deterministic, independent of machine load):
+    ///
+    ///                         code    prose   README summary
+    ///     DFlash 2            5.94    1.70    2.70
+    ///     NVIDIA, 7 drafts    7.00    2.75    2.81
+    ///     NVIDIA, 15 drafts  15.00    3.00    3.40
+    ///
+    /// Seven drafts fill one tile of the small-M verify kernel; the draft costs ~0.45 of a
+    /// verify per round against ~0.23 for DFlash's single block forward. On code DFlash
+    /// still wins (71 against 55 tok/s before the GPU got contended), on prose this one
+    /// did (12.9 against 10.2 under contention). Published bf16, quantised to 4 bits at load.
+    static let stockNvidiaDraft = ModelSpec(
+        id: "stock-nvidia-draft",
+        title: "Qwen3.8-27B · NVIDIA draft",
+        subtitle: "stock, NVIDIA 4B draft",
+        repo: "mlx-community/Qwen3.8-27B-4bit",
+        approximateBytes: 16_000_000_000,
+        drafterRepo: "nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft",
+        drafterApproximateBytes: 8_430_000_000,
+        bestFor: "prose and reasoning with the 27B; higher draft acceptance than DFlash 2",
+        drafterKind: .external)
+
+    /// Qwen3.8-27B with harness-hub's pi adapter: a LoRA (r 32) trained with RL as the
+    /// model behind the pi coding agent, thinking off. They report SWE-bench Pro hard 51
+    /// 29% -> 63% and Terminal-Bench 2.1 40% -> 56% under pi, with half the tool calls -
+    /// measured on bf16 weights; on these 4-bit ones the effect is not re-measured. Here
+    /// it visibly changes the answers (terse, command-first); plain decode ran 18.0 against
+    /// 20.6 tok/s without it, on a contended GPU.
+    static let pi = ModelSpec(
+        id: "pi",
+        title: "Qwen3.8-27B pi",
+        subtitle: "coding agent adapter",
+        repo: "mlx-community/Qwen3.8-27B-4bit",
+        approximateBytes: 16_000_000_000,
+        drafterRepo: dflash2_27B,
+        drafterApproximateBytes: 3_700_000_000,
+        bestFor: "the pi coding agent and terminal work: fewer tool calls; keep thinking off",
+        adapterRepo: "harness-hub/Qwen3.8-27B-pi-adapted",
+        adapterApproximateBytes: 638_000_000)
+
+    static let all: [ModelSpec] = [uncensoredMoE, uncensored, stock, stockNvidiaDraft, pi, small, tiny]
 
     static func model(id: String) -> ModelSpec? {
         all.first { $0.id == id }
@@ -225,7 +297,10 @@ enum ModelResolver {
     /// JSON files and an empty shard, with no way to retry.
     static func isInstalled(_ directory: URL) -> Bool {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: directory.appending(path: "config.json").path) else { return false }
+        // An adapter has its own config name and no `config.json`.
+        guard fm.fileExists(atPath: directory.appending(path: "config.json").path)
+            || fm.fileExists(atPath: directory.appending(path: "adapter_config.json").path)
+        else { return false }
         guard let entries = try? fm.contentsOfDirectory(atPath: directory.path) else { return false }
         return entries.contains { name in
             guard name.hasSuffix(".safetensors") else { return false }

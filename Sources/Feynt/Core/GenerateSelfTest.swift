@@ -37,6 +37,14 @@ private var probeTools: [[String: any Sendable]]? {
         await streamSelfTest(spec: spec, prompt: prompt, slots: slots, maxTokens: maxTokens)
         return
     }
+    if let index = CommandLine.arguments.firstIndex(of: "--external-draft"),
+        CommandLine.arguments.count > index + 1
+    {
+        await externalDraftSelfTest(
+            spec: spec, prompt: prompt,
+            draftDirectory: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
+        return
+    }
     let engine = AppState.shared.engine
     let started = Date()
     guard await engine.ensureLoaded(spec) else {
