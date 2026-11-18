@@ -10,17 +10,26 @@ struct SettingsView: View {
             Section("Server") {
                 TextField("Port", value: $settings.port, format: .number.grouping(.never))
                     .onSubmit { api.restartIfRunning() }
-                LabeledContent("Endpoint", value: api.baseURL)
+                Text(api.isRunning ? "Running" : "Stopped")
+                    .foregroundStyle(api.isRunning ? .green : .secondary)
+                // All three protocols share this one listener and need no setup of their
+                // own, which is why nothing said they existed: the MCP address lived only
+                // in the README.
+                endpoint("OpenAI API", api.baseURL)
+                endpoint("MCP", root + "/mcp")
+                endpoint("A2A agent card", root + "/.well-known/agent-card.json")
                 HStack {
-                    Text(api.isRunning ? "Running" : "Stopped")
-                        .foregroundStyle(api.isRunning ? .green : .secondary)
+                    Text("Claude Code").foregroundStyle(.secondary)
                     Spacer()
-                    Button("Copy URL") { Pasteboard.copy(api.baseURL) }
+                    Button("Copy “claude mcp add” command") {
+                        Pasteboard.copy("claude mcp add --transport http feynt \(root)/mcp")
+                    }
                 }
                 if let error = api.lastError {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
-                Text("The server starts with the model and listens on 127.0.0.1 only.")
+                Text("Listens on 127.0.0.1 only. A request to any of these loads the selected model "
+                    + "if it is not in memory.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -58,6 +67,15 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .padding(4)
+    }
+
+    private var root: String { "http://127.0.0.1:\(settings.port)" }
+
+    private func endpoint(_ title: String, _ url: String) -> some View {
+        HStack {
+            LabeledContent(title, value: url).textSelection(.enabled)
+            Button("Copy") { Pasteboard.copy(url) }
+        }
     }
 
     private func openLog() {
