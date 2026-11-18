@@ -149,6 +149,38 @@ only 31-47 — a dense model reads all its weights for every token, the MoE abou
 It runs without a drafter: the 9B's accepted 1.6-1.8 tokens a round on summaries and slowed
 them down.
 
+### Qwen3.8-27B with NVIDIA's draft, and with the pi adapter
+
+**Qwen3.8-27B · NVIDIA draft** is the same 27B with
+[nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft](https://huggingface.co/nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft)
+instead of DFlash 2: a complete 4B model that drafts one token per forward, quantised to
+4 bits at load (2.4 GB resident). It guesses much better and each round costs more.
+Greedy, same target, three interleaved runs each:
+
+| | accepted per round, code | prose | tok/s, code | prose |
+|---|---:|---:|---:|---:|
+| DFlash 2 | 5.94 | 1.70 | 61.6-62.9 | 19.6-21.1 |
+| NVIDIA, 7 drafts | 7.00 | 2.75 | 44.7-49.2 | 21.3-24.9 |
+
+DFlash 2 stays the default and wins code; the NVIDIA draft is ~12% faster on prose.
+
+**Qwen3.8-27B pi** is the 27B with
+[harness-hub's pi adapter](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted), a
+LoRA trained with RL as the model behind the [pi](https://github.com/earendil-works/pi)
+coding agent (they report SWE-bench Pro hard 29% → 63% under pi, on bf16 weights; not
+re-measured on these 4-bit ones). It is applied at run time, not fused, and keeps DFlash 2.
+Keep thinking off, as it was trained.
+
+### Low-memory mode
+
+Settings → Memory → Low-memory mode keeps **Qwen3.6-35B-A3B** within 4 or 8 GB: the core
+of the model (1.4 GB) stays resident and the routed experts are read from the SSD as the
+router picks them, on Feynt's own Metal kernels (the approach of
+[TurboFieldfare](https://github.com/drumih/turbo-fieldfare)). Text only, prompts up to 8k
+tokens, greedy, the same output as the MLX engine. Measured with the page cache warm:
+about 36 tok/s at 4 GB (3.2-3.5 GB footprint) and 50 at 8 GB. Prompts are still read a
+token at a time, 12-35 tok/s, so a long prompt takes a while.
+
 Weights that are already on disk are found before the app offers to download anything.
 Models live in `~/Library/Application Support/Feynt/models`.
 
@@ -278,8 +310,13 @@ context, and whether it reads images or speculates. Downloading is
 deliberately not a tool: a model is 16–20 GB, which is not something an agent should start
 without being asked.
 
+Settings → Server → **Connect agents** registers it with Claude Code, Codex or Grok in one
+click, through each agent's own CLI (user scope). By hand:
+
 ```sh
-claude mcp add --transport http feynt http://127.0.0.1:19234/mcp
+claude mcp add --scope user --transport http feynt http://127.0.0.1:19234/mcp
+codex mcp add feynt --url http://127.0.0.1:19234/mcp
+grok mcp add --scope user --transport http feynt http://127.0.0.1:19234/mcp
 ```
 
 **A2A** — agent card at `/.well-known/agent-card.json`, JSON-RPC at `POST /a2a`, protocol
