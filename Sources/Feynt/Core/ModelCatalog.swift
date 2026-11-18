@@ -246,10 +246,17 @@ enum ModelCatalog {
     ///     NVIDIA, 7 drafts    7.00    2.75    2.81
     ///     NVIDIA, 15 drafts  15.00    3.00    3.40
     ///
-    /// Seven drafts fill one tile of the small-M verify kernel; the draft costs ~0.45 of a
-    /// verify per round against ~0.23 for DFlash's single block forward. On code DFlash
-    /// still wins (71 against 55 tok/s before the GPU got contended), on prose this one
-    /// did (12.9 against 10.2 under contention). Published bf16, quantised to 4 bits at load.
+    /// The draft costs ~0.45 of a verify per round against ~0.23 for DFlash's single block
+    /// forward. Decode tok/s, three interleaved runs each, spread under 10%:
+    ///
+    ///                         code          prose
+    ///     DFlash 2            61.6-62.9     19.6-21.1
+    ///     NVIDIA, 7 drafts    44.7-49.2     21.3-24.9
+    ///     NVIDIA, 15 drafts   53.2-54.9     13.0-14.3
+    ///
+    /// So DFlash stays the default and wins code; this entry is ~12% faster on prose. Seven
+    /// drafts (one tile of the small-M verify kernel) is what runs here. Published bf16,
+    /// quantised to 4 bits at load.
     static let stockNvidiaDraft = ModelSpec(
         id: "stock-nvidia-draft",
         title: "Qwen3.8-27B · NVIDIA draft",

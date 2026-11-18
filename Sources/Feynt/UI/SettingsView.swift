@@ -4,6 +4,7 @@ struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var engine: EngineController
     @ObservedObject var api: APIServer
+    @State private var installStatus: String?
 
     var body: some View {
         Form {
@@ -19,11 +20,18 @@ struct SettingsView: View {
                 endpoint("MCP", root + "/mcp")
                 endpoint("A2A agent card", root + "/.well-known/agent-card.json")
                 HStack {
-                    Text("Claude Code").foregroundStyle(.secondary)
+                    Text("Connect agents").foregroundStyle(.secondary)
                     Spacer()
-                    Button("Copy “claude mcp add” command") {
-                        Pasteboard.copy("claude mcp add --transport http feynt \(root)/mcp")
+                    ForEach(AgentCLI.allCases) { agent in
+                        Button(agent.title) {
+                            installStatus = "Adding to \(agent.title)…"
+                            Task { installStatus = await agent.install(url: root + "/mcp").message }
+                        }
+                        .help(agent.command(url: root + "/mcp"))
                     }
+                }
+                if let installStatus {
+                    Text(installStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if let error = api.lastError {
                     Text(error).font(.caption).foregroundStyle(.red)
