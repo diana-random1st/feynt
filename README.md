@@ -11,28 +11,17 @@ no child process, nothing to install beforehand.
 ## Install
 
 ```sh
-brew install --cask random1st/feynt/feynt
+brew tap diana-random1st/feynt https://github.com/diana-random1st/feynt.git
+brew install --cask diana-random1st/feynt/feynt
 ```
 
-If Homebrew asks you to trust the tap first, run `brew trust random1st/feynt` and repeat.
+The tap uses an explicit repository URL because the cask lives alongside the app
+in this repository. If Homebrew asks you to trust it, run
+`brew trust diana-random1st/feynt` and repeat.
 
-Homebrew reads `random1st/feynt` as the repository `random1st/homebrew-feynt`. That name is
-a GitHub redirect to this repository, so the cask lives in one place — `Casks/feynt.rb`
-here, updated with every release — and the short command still works.
-
-Installed before 0.8.1, and Homebrew says `Cask 'feynt' is unreadable … syntax errors
-found`, or never offers a new version? Your tap is a clone of the old, separate tap
-repository. `brew update` tried to rebase that history onto this one, stopped on a conflict
-and left the rebase half done, so every later update fails without saying so. Abandon the
-rebase and reset the tap once:
-
-```sh
-cd "$(brew --repo random1st/feynt)"
-git rebase --abort; git fetch origin && git reset --hard origin/main
-brew upgrade --cask feynt
-```
-
-`brew update-reset` alone does not get out of this state while the rebase is still open.
+The project moved from `random1st/feynt` to `diana-random1st/feynt`. The old repository
+now contains a link here. For an existing Homebrew installation, add the new tap above
+and run `brew reinstall --cask diana-random1st/feynt/feynt`.
 
 The app is signed with a Developer ID and notarised by Apple, and both the app and the DMG
 carry their own ticket, so the first launch needs no network round trip and no manual

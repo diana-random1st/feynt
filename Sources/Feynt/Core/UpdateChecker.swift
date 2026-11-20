@@ -29,7 +29,7 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
     private var subscription: AnyCancellable?
 
     private static let latestRelease = URL(
-        string: "https://api.github.com/repos/random1st/feynt/releases/latest")!
+        string: "https://api.github.com/repos/diana-random1st/feynt/releases/latest")!
     private static let interval: TimeInterval = 24 * 60 * 60
     /// The first check waits for the launch to settle - the model load and the listener
     /// matter more in those seconds than a version number does.
