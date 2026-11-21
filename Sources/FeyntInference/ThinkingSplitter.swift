@@ -5,17 +5,19 @@ import Foundation
 /// The MLX generation loop yields one decoded string per step with no channel marker, so
 /// the `<think>…</think>` block the template asks for arrives inline. Buffering just enough
 /// characters to recognise a straddling tag keeps a tag from being emitted as visible text.
-struct ThinkingSplitter {
+package struct ThinkingSplitter {
     private static let open = "<think>"
     private static let close = "</think>"
 
     private var inThinking = false
     private var pending = ""
 
+    package init() {}
+
     /// Longest prefix of either tag that could still be completed by the next chunk.
     private var maxTagLength: Int { max(Self.open.count, Self.close.count) }
 
-    mutating func consume(_ chunk: String) -> [EngineEvent] {
+    package mutating func consume(_ chunk: String) -> [EngineEvent] {
         pending += chunk
         var events: [EngineEvent] = []
 
@@ -47,7 +49,7 @@ struct ThinkingSplitter {
     }
 
     /// Flush whatever is still buffered when the stream ends.
-    mutating func finish() -> [EngineEvent] {
+    package mutating func finish() -> [EngineEvent] {
         guard !pending.isEmpty else { return [] }
         let tail = pending
         pending = ""

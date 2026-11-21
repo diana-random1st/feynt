@@ -355,6 +355,25 @@ macOS 14+ and Xcode 16+. Dependencies are fetched from the network, including
 two patches the drafter needs: hidden states tapped from several layers, and rollback of the
 recurrent state after a partial accept.
 
+### Embed the inference engine
+
+The root package exports `FeyntInference` for macOS 14+ on Apple Silicon. Import
+it and create a `StreamingInferenceV1` with a memory budget in bytes. Load an
+existing local Qwen3.6-35B-A3B checkpoint, then call `generate(requestID:turns:options:)`
+and consume its text, reasoning, proposed tool calls, and completion events.
+Call `cancel(requestID:)` to stop a request and `unload()` to release the model.
+The host owns execution and authorization of proposed tool calls.
+
+This product runs the same greedy, SSD-streaming Metal backend as the app's
+low-memory mode. It supports an 8192-token context and compiles its Metal kernels
+at runtime. It currently covers text generation, including reasoning and tool
+calls. Vision, structured output, sampling, DFlash, and AnyS1 are outside this
+product's capabilities.
+
+Pin Feynt by Git revision and keep the host's `Package.resolved` in source control.
+The app's patched MLX and DFlash dependencies still use branches. A semver
+release of this package requires versioned dependencies through that graph.
+
 Signing is ad-hoc by default. For a distributable build:
 
 ```sh
