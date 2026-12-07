@@ -170,6 +170,13 @@ actor MLXEngine: InferenceEngine {
                     switch item {
                     case .chunk(let text):
                         for event in splitter.consume(text) { continuation.yield(event) }
+                    case .reasoning(let text):
+                        // A model whose configuration declares its reasoning frame gets
+                        // its thinking delivered here, already without the tags.
+                        continuation.yield(.reasoning(text))
+                    case .steering:
+                        // Only a ChatSession submits steering; this loop never does.
+                        break
                     case .info(let info):
                         for event in splitter.finish() { continuation.yield(event) }
                         continuation.yield(

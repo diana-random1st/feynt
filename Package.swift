@@ -13,11 +13,12 @@ let package = Package(
         // Apple's package plus two patches this drafter needs: hidden states from a
         // chosen ladder of target layers, and capture/rollback of a speculative round's
         // gated-delta recurrence. Both are proposed upstream; when they land this becomes
-        // an ordinary versioned dependency on ml-explore/mlx-swift-lm.
-        .package(url: "https://github.com/random1st/mlx-swift-lm", branch: "dflash-multilayer-tap"),
-        // The DFlash 2 drafter that replaced the MTP path; a sibling checkout for the same
-        // reason — it is built against the multilayer-tap patch in mlx-swift-lm above.
-        .package(url: "https://github.com/random1st/dflash-swift", branch: "main"),
+        // an ordinary versioned dependency on ml-explore/mlx-swift-lm. The dflash-qwen4
+        // branch adds the Qwen4 MoE (upstream PR 870) on top of them.
+        .package(url: "https://github.com/random1st/mlx-swift-lm", branch: "dflash-qwen4"),
+        // The DFlash 2 drafter that replaced the MTP path; built against the same branch of
+        // mlx-swift-lm, which is why it moves with it.
+        .package(url: "https://github.com/random1st/dflash-swift", branch: "dflash-qwen4"),
         .package(url: "https://github.com/huggingface/swift-huggingface", from: "0.9.0"),
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
     ],

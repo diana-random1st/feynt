@@ -97,7 +97,11 @@ final class EngineController: ObservableObject {
         activeModel = spec
         settings.selectedModelID = spec.id
         // No drafter in the spec means plain decode by design, not a missing download.
-        let drafterDirectory = spec.drafter.flatMap(ModelResolver.installedLocation(for:))
+        // `FEYNT_PLAIN=1` loads without it for a measuring run: greedy speculation has to
+        // produce exactly the plain decode's text, and that is the check it makes possible.
+        let plainOnly = ProcessInfo.processInfo.environment["FEYNT_PLAIN"] == "1"
+        let drafterDirectory =
+            plainOnly ? nil : spec.drafter.flatMap(ModelResolver.installedLocation(for:))
         let engine = makeEngine(spec)
         do {
             try await engine.load(modelDirectory: modelDirectory, drafterDirectory: drafterDirectory)

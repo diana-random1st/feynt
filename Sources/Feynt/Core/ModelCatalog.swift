@@ -286,7 +286,30 @@ enum ModelCatalog {
         adapterRepo: "harness-hub/Qwen3.8-27B-pi-adapted",
         adapterApproximateBytes: 638_000_000)
 
-    static let all: [ModelSpec] = [uncensoredMoE, uncensored, stock, stockNvidiaDraft, pi, small, tiny]
+    /// Qwen4-35B-A3B: the next generation of the MoE above, with sparse attention (QSA),
+    /// hyper-connections and an n-gram embedding.
+    ///
+    /// Plain 4-bit, not the oQ4e build with its MTP head: oQ4e keeps every dense projection
+    /// at 8 bits, which a 3B-active MoE reads in full per token. Measured on an M3 Max, the
+    /// same prompt: 4-bit 113 tok/s, oQ4e 69, oQ4e with its MTP head 80.
+    ///
+    /// No drafter. RadixArk's DFlash 2 drafter for it runs here (the fork's Qwen4 answers
+    /// the tap and capture keys), and loses: 400 tokens on an M3 Max, plain against
+    /// speculative, prose 115 / 86 tok/s at 1.0 accepted per round, agent 103 / 84 at
+    /// 1.47, a 25k-token prompt 99 / 84 at 1.58; only long code gains, 131 at 2.86 against
+    /// 115. Below ~1.75 accepted the gate decodes plainly, and each of those steps still
+    /// pays the tap and the drafter's context update.
+    static let qwen4MoE = ModelSpec(
+        id: "qwen4-moe",
+        title: "Qwen4-35B-A3B",
+        subtitle: "MoE, Qwen4",
+        repo: "mlx-community/Qwen4-35B-A3B-4bit",
+        approximateBytes: 32_200_000_000,
+        drafterRepo: nil,
+        drafterApproximateBytes: 0,
+        bestFor: "Qwen4: code, agent work, long context")
+
+    static let all: [ModelSpec] = [uncensoredMoE, qwen4MoE, uncensored, stock, stockNvidiaDraft, pi, small, tiny]
 
     static func model(id: String) -> ModelSpec? {
         all.first { $0.id == id }

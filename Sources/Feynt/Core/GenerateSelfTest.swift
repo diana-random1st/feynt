@@ -53,6 +53,10 @@ private var probeTools: [[String: any Sendable]]? {
     }
     print(String(format: "loaded %@ in %.1fs, speculative: %@", spec.repo,
                  Date().timeIntervalSince(started), engine.speculative ? "yes" : "no"))
+    // The weights alone, before a prompt adds its caches: a model whose live arrays exceed
+    // its size on disk keeps a copy of some tensors from loading.
+    print(String(format: "--- after load: MLX active %.2f GB, peak %.2f GB ---",
+        Double(MLX.Memory.activeMemory) / 1e9, Double(MLX.Memory.peakMemory) / 1e9))
 
     // `--chat` drives the real ChatStore - the object behind the chat window - so the parts
     // a tool loop adds there can be checked without clicking: one bubble per round, a tool
