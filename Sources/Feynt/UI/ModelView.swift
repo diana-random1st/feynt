@@ -7,6 +7,7 @@ struct ModelView: View {
     @ObservedObject var downloader: ModelDownloader
 
     @State private var sizes: [String: Int64] = [:]
+    @State private var unclaimed: [URL] = []
 
     var body: some View {
         ScrollView {
@@ -16,9 +17,22 @@ struct ModelView: View {
                     row(for: spec)
                 }
 
-                Divider()
-                Text("Drafter").font(.headline)
-                drafterRow
+                // Only a model that has a drafter gets the section: for the others it would
+                // be a row saying there is nothing here, with a button that re-downloads
+                // the model itself.
+                if settings.selectedModel.drafter != nil {
+                    Divider()
+                    Text("Drafter").font(.headline)
+                    drafterRow
+                }
+
+                if !unclaimed.isEmpty {
+                    Divider()
+                    Text("No longer offered").font(.headline)
+                    ForEach(unclaimed, id: \.self) { folder in
+                        unclaimedRow(folder)
+                    }
+                }
 
                 if downloader.isDownloading {
                     ProgressView(value: downloader.fraction) {
@@ -53,6 +67,10 @@ struct ModelView: View {
                 if location != nil {
                     Button("Re-download") { state.redownload(spec) }
                         .disabled(engine.state.isBusy || downloader.isDownloading)
+                    Button("Delete") {
+                        Task { if await state.delete(spec) { await measure() } }
+                    }
+                    .disabled(engine.state.isBusy || downloader.isDownloading)
                 }
             }
             Text(location?.path ?? "not downloaded")
@@ -73,8 +91,28 @@ struct ModelView: View {
     /// selection rather than naming a single shared accelerator. A model that runs plain
     /// (LFM2.5, where speculation measured net-negative) says so instead of showing an
     /// empty accelerator that looks broken.
+    /// A folder a dropped model left behind: its name, size and the one thing to do with it.
+    private func unclaimedRow(_ folder: URL) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(folder.lastPathComponent).font(.body).bold()
+                Spacer()
+                Button("Delete") {
+                    if state.deleteUnclaimed(folder) { Task { await measure() } }
+                }
+                .disabled(downloader.isDownloading)
+            }
+            if let size = sizes[folder.path], size > 0 {
+                Text("On disk: \(Paths.formatBytes(size))").font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+    }
+
     @ViewBuilder private var drafterRow: some View {
-        let spec = ModelCatalog.model(id: settings.selectedModelID) ?? ModelCatalog.uncensored
+        let spec = settings.selectedModel
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(spec.drafter?.title ?? "No drafter for \(spec.title)")
@@ -117,6 +155,11 @@ struct ModelView: View {
                 result[spec.id] = Paths.directorySize(url)
             }
         }
+        let folders = ModelResolver.unclaimedFolders()
+        for folder in folders {
+            result[folder.path] = Paths.directorySize(folder)
+        }
+        unclaimed = folders
         sizes = result
     }
 }

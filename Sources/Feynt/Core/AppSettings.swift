@@ -38,7 +38,10 @@ final class AppSettings: ObservableObject {
         idleTimeout = (defaults.object(forKey: "idleTimeout") as? Int) ?? 300
         thinkingByDefault = defaults.bool(forKey: "thinkingByDefault")
         maxTokens = (defaults.object(forKey: "maxTokens") as? Int) ?? 4096
-        selectedModelID = defaults.string(forKey: "selectedModelID") ?? ModelCatalog.uncensored.id
+        // A model the catalog dropped falls back to the default here, not only in
+        // `selectedModel`: the model window marks the active row by this id.
+        selectedModelID = defaults.string(forKey: "selectedModelID")
+            .flatMap(ModelCatalog.model(id:))?.id ?? ModelCatalog.defaultModel.id
         wizardCompleted = defaults.bool(forKey: "wizardCompleted")
         checkForUpdates = (defaults.object(forKey: "checkForUpdates") as? Bool) ?? true
         // `--low-memory 4|8` on a headless run sets the mode for that run only: assigned in
@@ -50,7 +53,7 @@ final class AppSettings: ObservableObject {
     }
 
     var selectedModel: ModelSpec {
-        ModelCatalog.model(id: selectedModelID) ?? ModelCatalog.uncensored
+        ModelCatalog.model(id: selectedModelID) ?? ModelCatalog.defaultModel
     }
 
     static func idleLabel(_ seconds: Int) -> String {

@@ -32,7 +32,7 @@ actor MLXEngine: InferenceEngine {
         }
         await unload()
 
-        let tokenizerLoader = #huggingFaceTokenizerLoader()
+        let tokenizerLoader = CompatTokenizerLoader()
         do {
             // The text factory by name: with MLXVLM linked the generic loader picks the
         // vision model for a multimodal checkpoint, and DFlash taps the text model.

@@ -29,7 +29,7 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
     private var subscription: AnyCancellable?
 
     private static let latestRelease = URL(
-        string: "https://api.github.com/repos/random1st/feynt/releases/latest")!
+        string: "https://api.github.com/repos/diana-random1st/feynt/releases/latest")!
     private static let interval: TimeInterval = 24 * 60 * 60
     /// The first check waits for the launch to settle - the model load and the listener
     /// matter more in those seconds than a version number does.
@@ -131,7 +131,11 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "HTTP \(code)"])
+            // GitHub says why in the body - rate limit, abuse detection, a moved repository -
+            // and a bare status code left a 403 with no way to tell which.
+            let reason = String(decoding: data.prefix(160), as: UTF8.self)
+            throw URLError(
+                .badServerResponse, userInfo: [NSLocalizedDescriptionKey: "HTTP \(code) \(reason)"])
         }
         let release = try JSONDecoder().decode(Release.self, from: data)
         let version = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName

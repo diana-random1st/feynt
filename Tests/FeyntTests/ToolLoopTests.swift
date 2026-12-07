@@ -35,7 +35,7 @@ private func toolCall(_ name: String, _ arguments: String, id: String = UUID().u
 private func run(_ model: ScriptedModel, tools: LocalTools?) async throws -> LocalCompletion {
     try await APIServer.runToolLoop(
         turns: [EngineTurn(role: .user, content: "What is the answer?")],
-        spec: ModelCatalog.stock, maxTokens: 64, tools: tools,
+        spec: ModelCatalog.defaultModel, maxTokens: 64, tools: tools,
         generate: { turns, options in model.generate(turns, options) },
         onText: nil, onToolUse: nil)
 }
@@ -151,7 +151,7 @@ private func run(_ model: ScriptedModel, tools: LocalTools?) async throws -> Loc
         let model = ScriptedModel { _, _ in [.text("hi")] }
         _ = try await APIServer.runToolLoop(
             turns: [EngineTurn(role: .system, content: "Be terse."), EngineTurn(role: .user, content: "hi")],
-            spec: ModelCatalog.stock, maxTokens: 64, tools: LocalTools(workspace: nil),
+            spec: ModelCatalog.defaultModel, maxTokens: 64, tools: LocalTools(workspace: nil),
             generate: { turns, options in model.generate(turns, options) },
             onText: nil, onToolUse: nil)
         #expect(model.rounds[0].turns.map(\.content) == ["Be terse.", "hi"])

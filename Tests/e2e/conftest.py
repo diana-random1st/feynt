@@ -23,7 +23,7 @@ import uuid
 import pytest
 
 BASE = os.environ.get("FEYNT_URL", "http://127.0.0.1:19235").rstrip("/")
-MODEL = os.environ.get("FEYNT_MODEL", "uncensored-moe")
+MODEL = os.environ.get("FEYNT_MODEL", "qwen4-uncensored")
 VERSION = "2026-07-28"
 META = {
     "io.modelcontextprotocol/protocolVersion": VERSION,

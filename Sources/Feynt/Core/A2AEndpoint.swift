@@ -88,7 +88,7 @@ extension APIServer {
                 ]
             ],
             "version": appVersion,
-            "documentationUrl": "https://github.com/random1st/feynt",
+            "documentationUrl": "https://github.com/diana-random1st/feynt",
             "capabilities": ["streaming": true, "pushNotifications": false, "extendedAgentCard": false],
             "defaultInputModes": ["text/plain", "image/png", "image/jpeg", "image/webp"],
             "defaultOutputModes": ["text/plain"],

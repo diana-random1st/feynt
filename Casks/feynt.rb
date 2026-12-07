@@ -2,10 +2,10 @@ cask "feynt" do
   version "0.9.0"
   sha256 "13122f42074226000a42ddaf7753f66e29ec694893a2313fd53eb81ba0b5ae0c"
 
-  url "https://github.com/random1st/feynt/releases/download/v#{version}/Feynt-#{version}.dmg"
+  url "https://github.com/diana-random1st/feynt/releases/download/v#{version}/Feynt-#{version}.dmg"
   name "Feynt"
   desc "Local LLM on Apple Silicon with DFlash 2 speculative decoding"
-  homepage "https://github.com/random1st/feynt"
+  homepage "https://github.com/diana-random1st/feynt"
 
   depends_on macos: :sonoma
   depends_on arch: :arm64

@@ -144,20 +144,22 @@ struct MenuBarContent: View {
             }
         }
 
-        Menu("Low-memory mode") {
-            ForEach(LowMemoryMode.allCases) { mode in
-                Button {
-                    settings.lowMemoryMode = mode
-                } label: {
-                    if settings.lowMemoryMode == mode {
-                        Label(mode.label, systemImage: "checkmark")
-                    } else {
-                        Text(mode.label)
+        if ModelCatalog.lowMemoryModel != nil {
+            Menu("Low-memory mode") {
+                ForEach(LowMemoryMode.allCases) { mode in
+                    Button {
+                        settings.lowMemoryMode = mode
+                    } label: {
+                        if settings.lowMemoryMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
                     }
                 }
             }
+            .disabled(engine.state.isBusy)
         }
-        .disabled(engine.state.isBusy)
 
         Divider()
 

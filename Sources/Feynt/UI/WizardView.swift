@@ -7,7 +7,7 @@ struct WizardView: View {
     @ObservedObject var downloader: ModelDownloader
 
     @State private var step = 0
-    @State private var chosen: ModelSpec = ModelCatalog.uncensored
+    @State private var chosen: ModelSpec = ModelCatalog.defaultModel
     @State private var downloadFinished = false
 
     var body: some View {

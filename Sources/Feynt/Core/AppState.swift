@@ -110,18 +110,67 @@ final class AppState: ObservableObject {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         Task {
-            await engine.unload(spec)
-            for artifact in spec.artifacts {
-                if let location = ModelResolver.installedLocation(for: artifact) {
-                    try? FileManager.default.removeItem(at: location)
-                }
-                let inRoot = Paths.modelsRoot.appending(
-                    path: artifact.directoryName, directoryHint: .isDirectory)
-                try? FileManager.default.removeItem(at: inRoot)
-                ModelResolver.forgetLocation(for: artifact.repo)
-                AppLog.write("re-downloading \(artifact.repo): removed local copy")
-            }
+            await removeFromDisk(spec, reason: "re-downloading")
             switchModel(to: spec)
+        }
+    }
+
+    /// Deletes a model - its weights, drafter and adapter - and keeps it out of memory.
+    ///
+    /// The model stays in the catalog, so the same window can download it again. Asks
+    /// first for the same reason `redownload` does: tens of gigabytes, and the way back is
+    /// a download. Returns whether anything was deleted.
+    func delete(_ spec: ModelSpec) async -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Delete \(spec.title)?"
+        alert.informativeText =
+            "Its files are removed from disk — about \(Paths.formatBytes(spec.totalApproximateBytes)). "
+            + "It can be downloaded again from this window."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        await removeFromDisk(spec, reason: "deleted")
+        return true
+    }
+
+    /// Deletes a folder in the models directory that no catalog entry claims - a model the
+    /// catalog has since dropped. Nothing else in the app can reach it: it is not listed,
+    /// not loadable, and would otherwise sit on disk until someone opens Finder.
+    func deleteUnclaimed(_ folder: URL) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Delete \(folder.lastPathComponent)?"
+        alert.informativeText =
+            "Feynt no longer offers this model. The folder is removed from disk — "
+            + "\(Paths.formatBytes(Paths.directorySize(folder)))."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        do {
+            try FileManager.default.removeItem(at: folder)
+        } catch {
+            AppLog.write("could not delete \(folder.path): \(error.localizedDescription)")
+            return false
+        }
+        ModelResolver.forgetLocations(at: folder)
+        AppLog.write("deleted unclaimed model folder \(folder.lastPathComponent)")
+        return true
+    }
+
+    /// Unloads a model and removes every artifact of it from wherever it was found, and
+    /// from the app's own models directory, then forgets where it was downloaded to.
+    private func removeFromDisk(_ spec: ModelSpec, reason: String) async {
+        await engine.unload(spec)
+        for artifact in spec.artifacts {
+            if let location = ModelResolver.installedLocation(for: artifact) {
+                try? FileManager.default.removeItem(at: location)
+            }
+            let inRoot = Paths.modelsRoot.appending(
+                path: artifact.directoryName, directoryHint: .isDirectory)
+            try? FileManager.default.removeItem(at: inRoot)
+            ModelResolver.forgetLocation(for: artifact.repo)
+            AppLog.write("\(reason) \(artifact.repo): removed local copy")
         }
     }
 
