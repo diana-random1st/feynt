@@ -41,7 +41,7 @@ quarantine dance. macOS 14 or newer.
 ## Where the speed comes from
 
 Decoding is bound by reading the weights rather than by arithmetic: one token costs a full
-sweep over 16 GB. Verifying a block of drafted tokens reads those same weights **once**, so
+sweep over the weights it reads. Verifying a block of drafted tokens reads those same weights **once**, so
 throughput follows how many drafts survive verification.
 
 The MTP head built into the model drafts one token at a time and lands 2.3–2.6 accepted
@@ -69,66 +69,41 @@ prefill is 28 times faster than cold, and the answer is identical to the charact
 
 ## Models
 
-Five of them. The three large ones are listed because speculation measurably speeds them
-up; every candidate was run against its own plain decode, warm. The two small ones are
-listed for memory and for small jobs — see [the small ones](#the-small-ones).
+Three, in two tiers: one strong model for the work itself, and two small fast ones for what
+an agent hands off. Every candidate was run against its own plain decode, warm, and keeps a
+drafter only where speculation speeds it up — today none of the three does.
 
-| Model | Plain decode | With speculation | Speedup | Accepted per round |
-|---|---:|---:|---:|---:|
-| Qwen3.6-35B-A3B Uncensored | 106-109 | 225-230 | 2.1x | 9.27 |
-| Qwen3.8-27B Uncensored | 14.6 | 40 | 2.7x | 4.10 |
-| Qwen3.8-27B | 18.6 | 35 | 1.9x | 3.77 |
+| Model | On disk | Decode, M3 Max | For |
+|---|---:|---:|---|
+| Qwen4-35B-A3B Uncensored | 33.9 GB | ~100 tok/s, 63-83 at 53k | the default: code, agent work, long context |
+| Qwen3.5-4B | 3.0 GB | 108-121 tok/s | summaries and logs within 8 GB, up to 56k tokens |
+| Qwen3.5-2B | 1.7 GB | 241 tok/s | summarise, extract JSON, classify |
 
-Tokens per second, M3 Max. Those are short-prompt numbers, and a drafter only earns them
-when it can guess what comes next. Measured over 2.9k tokens of this repository's own
-source, the same two MoEs look different:
+### Qwen4-35B-A3B Uncensored
 
-| Model | Long context, prose | Long context, code |
-|---|---:|---:|
-| Qwen3.6-35B-A3B Uncensored | 75-76 (2.18) | **51-52 (3.32)** |
+[OpenUncensored's weights](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored):
+Qwen4-35B-A3B with the refusal directions ablated from the residual writers of layers 8-33,
+everything else byte-identical to Qwen's. Their card, on 100 held-out harmful prompts:
+refusals 97 → 2 with thinking off, 99 → 1 with it on; MMLU 70.0% → 71.3%. The 4-bit MLX
+conversion is [Chungulus's](https://huggingface.co/Chungulus/Qwen4-35B-A3B-Uncensored-MLX-4bit).
+On Qwen's own agent benchmarks the stock Qwen4 leads Qwen3.8-27B by a wide margin —
+DeepSWE 61.8 against 42.2, Terminal Bench 21.2 against 5.6 — and a MoE that reads ~3B of
+its 35B parameters per token decodes several times faster than the dense 27B.
 
-So **point a coding agent at `Qwen3.6-35B-A3B Uncensored`**. The two 27Bs share
-`incoai/Qwen3.8-27B-DFlash2`.
-
-`Qwen3.6-35B-A3B Uncensored` drafts with `incoai/Qwen3.6-35B-A3B-DFlash2`. Against the
-previous `z-lab` drafter it is **5.3% faster** on agent-shaped prompts — code written against
-a few thousand tokens of real source — and it won on every one of three such contexts, in
-Python, Swift and Markdown, which is the bar a change has to clear here. It is slower on
-prose, which is the trade worth knowing before pointing a chat at it.
-
-The drafter runs as published. Quantising it looked like a win and was dropped: four bits
-beat bf16 by 6% on one agent prompt and lost to it by 5% on another, which is noise wearing
-a verdict. The experiment did settle something else — four bits leave a quarter of the
-drafter's bytes, and dropping the other three quarters produced no consistent gain either
-way, so a round is not bound by what the drafter reads. What it *is* bound by is not
-settled: that needs the round split into drafting, selecting and verifying, and nothing
-here measures that yet.
-
-The knob that does move this workload is the draft width, and it is not in the catalog yet.
-Pinned at three, the agent workload runs **117.7-118.9 tok/s against 86.6-88.4** at the
-default — **+36%** — while short code falls from 221-229 to 154-157. The drafter accepts
-about three tokens over a long context and drafts seven, so four verified rows per round
-are thrown away; on a short templated prompt it accepts six and the same narrowing throws
-the speedup away instead. Nothing in the loop reads the context length, which is what would
-let both workloads have it.
-
-Dropped on the same rule: Ornith-1.5-35B-A3B leads on a short templated prompt (257-261
-against 225-230) and loses where an agent actually works — 34-40 against 51-52 on a long
-context with code, and 70-73 against 75-76 on prose. It was listed for its tool discipline,
-which stopped being a reason once the server learned the dialect the 35B-A3B speaks; an
-entry nobody should download is 19.5 GB of temptation. Qwen3-Coder-Next decodes at 59-61
-tok/s and costs 42 GB with no DFlash 2 drafter in existence; LFM2.5-8B-A1B is fast (204-208) but loops on an empty tool
-result, which is where an agent actually lives; the 3.5 generation gained 1.0-1.4x on
-DFlash 1 drafters that have no candidate selector.
+It runs without a drafter. RadixArk's DFlash 2 drafter for Qwen4 works here, and loses:
+400 tokens, plain against speculative, prose 115 / 86 tok/s, an agent prompt 103 / 84, a
+25k-token prompt 99 / 84; only long code gains, 131 against 115. Below ~1.75 accepted
+tokens a round the generator decodes plainly, and each of those steps still pays for the
+drafter's context.
 
 ### The small ones
 
 **Qwen3.5-2B** is the one to hand small agent jobs to: summarise, extract, classify, look
 something up with the read-only tools. 1.7 GB, and the fastest model here — 241 tok/s on
-a short prompt, 123 on a 36k-token log, 77 at 100k, where the 35B-A3B manages 48-53 on an
+a short prompt, 123 on a 36k-token log, 77 at 100k, where the Qwen3.6 35B-A3B MoE managed 48-53 on an
 8k-token summary. On an agent-shaped check — a value found with `read_file`, a file found
 with `grep`, JSON pulled out of a message, five lines classified — it got all four right,
-as did Qwen3.5-4B and the MoE; LFM2.5-8B-A1B returned nothing on the last two. Capped at
+as did Qwen3.5-4B and that MoE; LFM2.5-8B-A1B returned nothing on the last two. Capped at
 120,000 tokens, which keeps it under 8 GB (6.7 GB at 100k).
 
 **Qwen3.5-4B** is for summaries, log digging and long documents on a machine that has to
@@ -144,42 +119,20 @@ attention, so a long log costs about 75 MB per thousand tokens.
 
 A request is capped at 56,000 tokens, prompt and reply together; past that it is refused
 with the numbers rather than allowed to spend the budget. It is not the fast option: on a
-36k-token log the 35B-A3B MoE decodes 56-58 tok/s, and Qwen3.5-9B, measured for this slot,
+36k-token log a 35B-A3B MoE (Qwen3.6) decoded 56-58 tok/s, and Qwen3.5-9B, measured for this slot,
 only 31-47 — a dense model reads all its weights for every token, the MoE about 3B of 35B.
 It runs without a drafter: the 9B's accepted 1.6-1.8 tokens a round on summaries and slowed
 them down.
 
-### Qwen3.8-27B with NVIDIA's draft, and with the pi adapter
+### Dropped
 
-**Qwen3.8-27B · NVIDIA draft** is the same 27B with
-[nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft](https://huggingface.co/nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft)
-instead of DFlash 2: a complete 4B model that drafts one token per forward, quantised to
-4 bits at load (2.4 GB resident). It guesses much better and each round costs more.
-Greedy, same target, three interleaved runs each:
-
-| | accepted per round, code | prose | tok/s, code | prose |
-|---|---:|---:|---:|---:|
-| DFlash 2 | 5.94 | 1.70 | 61.6-62.9 | 19.6-21.1 |
-| NVIDIA, 7 drafts | 7.00 | 2.75 | 44.7-49.2 | 21.3-24.9 |
-
-DFlash 2 stays the default and wins code; the NVIDIA draft is ~12% faster on prose.
-
-**Qwen3.8-27B pi** is the 27B with
-[harness-hub's pi adapter](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted), a
-LoRA trained with RL as the model behind the [pi](https://github.com/earendil-works/pi)
-coding agent (they report SWE-bench Pro hard 29% → 63% under pi, on bf16 weights; not
-re-measured on these 4-bit ones). It is applied at run time, not fused, and keeps DFlash 2.
-Keep thinking off, as it was trained.
-
-### Low-memory mode
-
-Settings → Memory → Low-memory mode keeps **Qwen3.6-35B-A3B** within 4 or 8 GB: the core
-of the model (1.4 GB) stays resident and the routed experts are read from the SSD as the
-router picks them, on Feynt's own Metal kernels (the approach of
-[TurboFieldfare](https://github.com/drumih/turbo-fieldfare)). Text only, prompts up to 8k
-tokens, greedy, the same output as the MLX engine. Measured with the page cache warm:
-about 36 tok/s at 4 GB (3.2-3.5 GB footprint) and 50 at 8 GB. Prompts are still read a
-token at a time, 12-35 tok/s, so a long prompt takes a while.
+Qwen3.6-35B-A3B Uncensored and Qwen3.8-27B (with DFlash 2, with NVIDIA's draft, with the
+pi adapter) left the catalog on 2026-12-07, for Qwen4. The 3.6 was faster on code with its
+drafter (225-230 tok/s); the low-memory mode, written for its shape, has no model to run
+until it is ported to Qwen4. A model the catalog dropped stays on disk until it is deleted
+from the model window, under *No longer offered*. Earlier drops — Ornith-1.5-35B-A3B,
+Qwen3-Coder-Next, LFM2.5-8B-A1B, the 3.5 generation on DFlash 1 — and every measurement
+behind them are in this file's history.
 
 Weights that are already on disk are found before the app offers to download anything.
 Models live in `~/Library/Application Support/Feynt/models`.
@@ -204,8 +157,10 @@ Models live in `~/Library/Application Support/Feynt/models`.
   memory goes back to the system. The timeout runs from a minute to an hour, or off.
 - Memory: MLX's cache of freed buffers is capped at 1 GB. Uncapped, one 36k-token prompt
   left the process at 93 GB, 89 of it cache; capped, 6.3 GB, at the same speed.
-- Prefix cache: up to four conversations stay warm, capped at 12 GB. The memory is spent on
-  purpose, so that the same prefill is never paid for twice.
+- Prefix cache: recent conversations stay warm, capped at 12 GB, and the system prompts of
+  the last two agents on top. The memory is spent on purpose, so that the same prefill is
+  never paid for twice. Every request logs a `plain:` line with how much of its prompt came
+  from the cache, which is how a client that busts it gets noticed.
 - Update checks: shortly after launch and once a day Feynt asks GitHub for the latest
   release, and if it is newer says so — a system notification once per version, and an
   "Update available" item at the top of the menu. It does not replace itself: Feynt is a
@@ -235,10 +190,10 @@ content may be a string or a list of typed parts, `image_url` parts included (se
 [Vision](#vision)). Reasoning arrives separately, in `reasoning_content`.
 
 Tool calls are OpenAI-shaped in both directions: `tools` go in, `tool_calls` come back on
-the assistant message, and a `tool` message carries the result of one. Each model speaks
-its own dialect - `xml_function` for the coding model, framed JSON for the 27Bs - and the
-dialect is resolved from the checkpoint after loading, so a client never sees protocol text
-in the answer.
+the assistant message, and a `tool` message carries the result of one. Every model in the
+catalog speaks `xml_function` (`<tool_call><function=…><parameter=…>`); the dialect is
+resolved from the checkpoint's chat template after loading, so a client never sees protocol
+text in the answer.
 
 ```sh
 curl http://127.0.0.1:19234/v1/chat/completions \
@@ -249,9 +204,16 @@ curl http://127.0.0.1:19234/v1/chat/completions \
 The listener stays up when the idle timeout unloads the weights, and a completion request
 loads them again on demand.
 
-Speculation runs under greedy decoding; a request with `temperature > 0` is served by the
-plain path without it. A request carrying `tools` used to take that plain path too, which
-cost it the prefix cache — the expensive half of an agent's turn, since every step re-sends
+Speculation runs under greedy decoding; a request with `temperature > 0`, and every request
+to a model without a drafter, is served by the plain path, which keeps a prefix cache of
+its own. That is what makes pi usable on Qwen4: pi's system prompt is 53k tokens, and
+re-reading it cost every turn about a minute. Now a turn costs its new tokens - a fix-the-
+test task went from seven minutes to 74 s cold and 16 s once the system prompt is cached.
+The plain loop snapshots at the end of the system prompt, at the start of the newest
+message (pi drops a note it injects into the first request, which otherwise missed every
+second turn), a few tokens short of the end, and after the reply.
+
+A request carrying `tools` used to take the MLX path too, which cost it the prefix cache — the expensive half of an agent's turn, since every step re-sends
 the whole conversation. The speculative loop now decodes tool calls itself, so the same
 3187-token conversation re-sent costs 1.00s instead of 2.96s. The trade is that a block of
 16 drafted tokens does not pay for itself at the ~1.6 acceptance a tool-carrying prose
@@ -269,10 +231,8 @@ server that fetches what a client names can be pointed at the local network.
 
 The checkpoints carry a vision tower that a text-only load skips. Feynt loads it next to
 the resident text model and points the vision model's language-model weights at the text
-model's own arrays, so vision costs the tower alone — 0.89 GB on the 35B-A3B, 0.92 GB on
-the 27Bs, 0.67 GB on the 4B — read in about 0.2 s. The text model stays the one the DFlash
-drafter taps, so text keeps its speed; a request with an image decodes without
-speculation, about 90 tok/s on the 35B-A3B and 22 on a 27B.
+model's own arrays, so vision costs the tower alone — 0.9 GB on Qwen4-35B-A3B, 0.67 GB on
+the 4B. The text model itself is left as it was, so text keeps its speed.
 
 ## MCP and A2A
 
@@ -321,8 +281,8 @@ grok mcp add --scope user --transport http feynt http://127.0.0.1:19234/mcp
 
 **A2A** — agent card at `/.well-known/agent-card.json`, JSON-RPC at `POST /a2a`, protocol
 1.0: `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`. Messages that share a
-`contextId` continue one conversation. `metadata.model` picks the model (`uncensored-moe`,
-`uncensored`, `stock`); without it the active one answers. `metadata.workspace` and
+`contextId` continue one conversation. `metadata.model` picks the model (`qwen4-uncensored`,
+`small`, `tiny`); without it the active one answers. `metadata.workspace` and
 `metadata.tools` do what they do for MCP `generate`. `CancelTask` stops the
 generation itself — the next request is answered as on an idle machine — rather than only
 marking the task.
@@ -336,12 +296,12 @@ waits its turn behind the OpenAI endpoint: there is one GPU.
 ## Diagnosing a download
 
 ```sh
-/Applications/Feynt.app/Contents/MacOS/Feynt --download uncensored
+/Applications/Feynt.app/Contents/MacOS/Feynt --download qwen4-uncensored
 ```
 
 This runs the wizard's download inside the real bundle and prints the endpoint, the pinned
-commit, the bytes as they arrive and the reason if it stops. Model ids are `uncensored` and
-`stock`.
+commit, the bytes as they arrive and the reason if it stops. Model ids are `qwen4-uncensored`,
+`small` and `tiny`.
 
 ## Building from source
 
@@ -372,7 +332,7 @@ clients, the model's tools, and that a cancelled or abandoned request frees the 
 and unloads models, so point it at a copy rather than the Feynt you use:
 
 ```sh
-FEYNT_URL=http://127.0.0.1:19235 FEYNT_MODEL=uncensored-moe \
+FEYNT_URL=http://127.0.0.1:19235 FEYNT_MODEL=qwen4-uncensored \
     uv run --with pytest --with mcp --with a2a-sdk pytest Tests/e2e
 ```
 
@@ -381,7 +341,7 @@ FEYNT_URL=http://127.0.0.1:19235 FEYNT_MODEL=uncensored-moe \
 `InferenceEngine` is the seam between the interface and whatever turns the weights.
 `DFlashEngine` implements it through DFlashKit; `MLXEngine` remains the fallback for the
 cases speculation does not cover yet. The weights are loaded once and handed between them,
-because nobody needs a second copy of 16 GB.
+because nobody needs a second copy of the weights.
 
 ## Credits
 

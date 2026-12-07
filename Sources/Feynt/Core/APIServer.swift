@@ -331,6 +331,15 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
         if request.stream {
             responder.writeEvent(
                 Self.sseChunk(id: id, model: model, delta: [:], finish: finish))
+            // pi asks for this and sizes its context from it: without the chunk it counted
+            // every turn as zero tokens, so it would never compact before overflowing.
+            if request.includeUsage {
+                responder.writeEvent(Self.sseEvent([
+                    "id": id, "object": "chat.completion.chunk",
+                    "created": Int(Date().timeIntervalSince1970), "model": model,
+                    "choices": [] as [Any], "usage": Self.usageJSON(stats),
+                ]))
+            }
             responder.writeEvent("data: [DONE]\n\n")
             responder.finish()
         } else {
@@ -350,20 +359,23 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
                     "created": Int(Date().timeIntervalSince1970),
                     "model": model,
                     "choices": [["index": 0, "message": message, "finish_reason": finish]],
-                    "usage": [
-                        "prompt_tokens": stats.promptTokens,
-                        "completion_tokens": stats.generatedTokens,
-                        "total_tokens": stats.promptTokens + stats.generatedTokens,
-                        // What the prefix cache served instead of prefilling. OpenAI's
-                        // field, and the only way a client can tell a cheap turn from an
-                        // expensive one: on this machine a 5.3k-token prompt costs 3.5s to
-                        // prefill and nothing at all when it hits. An agent re-sends its
-                        // whole conversation every step, so this is the number that says
-                        // whether that is free.
-                        "prompt_tokens_details": ["cached_tokens": stats.cachedPromptTokens],
-                    ],
+                    "usage": Self.usageJSON(stats),
                 ])
         }
+    }
+
+    private static func usageJSON(_ stats: GenerationStats) -> [String: Any] {
+        [
+            "prompt_tokens": stats.promptTokens,
+            "completion_tokens": stats.generatedTokens,
+            "total_tokens": stats.promptTokens + stats.generatedTokens,
+            // What the prefix cache served instead of prefilling. OpenAI's field, and the
+            // only way a client can tell a cheap turn from an expensive one: on this machine
+            // a 5.3k-token prompt costs 3.5s to prefill and nothing at all when it hits. An
+            // agent re-sends its whole conversation every step, so this is the number that
+            // says whether that is free.
+            "prompt_tokens_details": ["cached_tokens": stats.cachedPromptTokens],
+        ]
     }
 
     /// One tool call in OpenAI's shape. `arguments` is a JSON *string*, not an object —
@@ -380,7 +392,7 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
     private static func sseChunk(
         id: String, model: String, delta: [String: Any], finish: String? = nil
     ) -> String {
-        let payload: [String: Any] = [
+        sseEvent([
             "id": id,
             "object": "chat.completion.chunk",
             "created": Int(Date().timeIntervalSince1970),
@@ -388,7 +400,10 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             "choices": [
                 ["index": 0, "delta": delta, "finish_reason": finish as Any? ?? NSNull()]
             ],
-        ]
+        ])
+    }
+
+    private static func sseEvent(_ payload: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8)
         else { return "" }
@@ -403,6 +418,8 @@ private struct ChatRequest {
     let maxTokens: Int
     let temperature: Float
     let stream: Bool
+    /// `stream_options.include_usage`: a streamed reply then ends with a usage chunk.
+    let includeUsage: Bool
     let thinking: Bool?
     let model: String?
     let tools: [[String: any Sendable]]?
@@ -467,6 +484,7 @@ private struct ChatRequest {
         // server still reported that speculation was on.
         temperature = (root["temperature"] as? NSNumber).map { $0.floatValue } ?? 0
         stream = (root["stream"] as? Bool) ?? false
+        includeUsage = (root["stream_options"] as? [String: Any])?["include_usage"] as? Bool ?? false
         model = root["model"] as? String
         let kwargs = root["chat_template_kwargs"] as? [String: Any]
         thinking = kwargs?["enable_thinking"] as? Bool

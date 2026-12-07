@@ -40,6 +40,10 @@ actor DFlashEngine: InferenceEngine {
     private let adapterDirectory: URL?
     /// The external-draft loop, when the drafter is a complete model rather than DFlash.
     private var external: ExternalDraftGenerator?
+    /// Plain decoding over a prefix cache of its own, for the requests no drafter serves: a
+    /// model without one, or a sampled request. Kept apart from the DFlash cache because its
+    /// entries carry no drafter state.
+    private var plain: CachedPlainGenerator?
     /// Tokens the external draft proposes per round: seven plus the pending token fill one
     /// eight-row tile of the small-M verify kernel.
     private static let externalDraftTokens = 7
@@ -66,7 +70,7 @@ actor DFlashEngine: InferenceEngine {
         do {
             // The text factory by name: with MLXVLM linked the generic loader picks the
         // vision model for a multimodal checkpoint, and DFlash taps the text model.
-        loaded = try await LLMModelFactory.shared.load(from: modelDirectory, using: #huggingFaceTokenizerLoader())
+        loaded = try await LLMModelFactory.shared.load(from: modelDirectory, using: CompatTokenizerLoader())
         } catch {
             throw EngineError.loadFailed(error.localizedDescription)
         }
@@ -89,6 +93,10 @@ actor DFlashEngine: InferenceEngine {
         case .external:
             external = Self.makeExternal(context: loaded, drafterDirectory: drafterDirectory)
         }
+        // Eight slots, not the DFlash loop's four: a request leaves up to three entries, and an
+        // agent and a chat at once should not evict each other's.
+        plain = CachedPlainGenerator(
+            model: loaded.model, prefixCache: PrefixCache(slots: 8, byteLimit: 12 << 30))
         // After the drafter: both loops swap the target's layers for the small-M kernel,
         // and a swap after the adapter would replace the adapted layers and drop it.
         if let adapterDirectory {
@@ -288,6 +296,8 @@ actor DFlashEngine: InferenceEngine {
         context = nil
         generator = nil
         external = nil
+        plain?.clear()
+        plain = nil
         stopTokens = []
         if let vision {
             await vision.unload()
@@ -314,9 +324,11 @@ actor DFlashEngine: InferenceEngine {
         }
 
         // The DFlash loop accepts a draft when it matches the target's argmax; speculative
-        // sampling is not implemented yet, so anything but greedy has to take the MLX path or
-        // the requested temperature would be silently ignored.
-        guard generator != nil || external != nil, options.temperature <= 0, options.responseFormat == nil else {
+        // sampling is not implemented yet, so a sampled request decodes plainly, where the
+        // requested temperature is honoured. A schema mask needs every step's logits, which
+        // only the MLX path hands to a processor.
+        let speculative = (generator != nil || external != nil) && options.temperature <= 0
+        guard options.responseFormat == nil, speculative || plain != nil else {
             return try await fallback.generate(turns: turns, options: options)
         }
 
@@ -348,7 +360,10 @@ actor DFlashEngine: InferenceEngine {
         // acceptance rather than on the presence of tools.
         let toolFormat = context.configuration.toolCallFormat ?? .json
         let tools = options.tools
-        let raw = decode(prompt: prompt, maximumTokens: options.maxTokens, stopTokens: stops)
+        let boundaries = Self.messageBoundaries(in: prompt, tokenizer: tokenizer)
+        let raw = decode(
+            prompt: prompt, root: boundaries.root, checkpoints: boundaries.last.map { [$0] } ?? [],
+            options: options, speculative: speculative, stopTokens: stops)
 
         return AsyncStream<EngineEvent> { continuation in
             let task = Task {
@@ -417,9 +432,31 @@ actor DFlashEngine: InferenceEngine {
         case failed(String)
     }
 
-    private func decode(prompt: [Int], maximumTokens: Int, stopTokens: Set<Int>) -> AsyncStream<DecodeEvent> {
+    /// Where the plain loop snapshots besides the end of the prompt, as ChatML marks messages:
+    /// `root` where the first message that is not a system one starts, `last` where the newest
+    /// one does. Both nil for a template without `<|im_start|>`.
+    ///
+    /// "Not a system one" rather than "the second": Qwen4's template renders the tools as a
+    /// system block of their own ahead of the system prompt, and a root there kept 154 tokens
+    /// of a 28k-token prefix.
+    private static func messageBoundaries(
+        in prompt: [Int], tokenizer: any MLXLMCommon.Tokenizer
+    ) -> (root: Int?, last: Int?) {
+        guard let start = tokenizer.convertTokenToId("<|im_start|>") else { return (nil, nil) }
+        let system = tokenizer.encode(text: "system", addSpecialTokens: false)
+        // The last marker opens the assistant turn being generated.
+        let starts = prompt.indices.filter { prompt[$0] == start }.dropLast()
+        let root = starts.first { !prompt[($0 + 1)...].starts(with: system) }
+        return (root.flatMap { $0 > 0 ? $0 : nil }, starts.last.flatMap { $0 > 0 ? $0 : nil })
+    }
+
+    private func decode(
+        prompt: [Int], root: Int?, checkpoints: [Int], options: GenerationOptions, speculative: Bool,
+        stopTokens: Set<Int>
+    ) -> AsyncStream<DecodeEvent> {
+        let maximumTokens = options.maxTokens
         let (stream, continuation) = AsyncStream<DecodeEvent>.makeStream()
-        if let generator {
+        if speculative, let generator {
             let task = Task {
                 for await event in generator.stream(
                     prompt: prompt, maximumTokens: maximumTokens, stopTokens: stopTokens)
@@ -434,7 +471,7 @@ actor DFlashEngine: InferenceEngine {
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
-        } else if let external {
+        } else if speculative, let external {
             let cancelled = CancelSignal()
             // The loop blocks on the GPU between tokens, so it runs on a thread of its own.
             let thread = Thread {
@@ -451,10 +488,57 @@ actor DFlashEngine: InferenceEngine {
             thread.qualityOfService = .userInitiated
             continuation.onTermination = { _ in cancelled.set() }
             thread.start()
+        } else if let plain {
+            let cancelled = CancelSignal()
+            let parameters = GenerateParameters(
+                maxTokens: maximumTokens, temperature: options.temperature, topP: 0.8)
+            // Same reason as the external loop: it blocks on the GPU between tokens.
+            let thread = Thread {
+                do {
+                    let statistics = try plain.generate(
+                        prompt: prompt, root: root, checkpoints: checkpoints, parameters: parameters,
+                        stopTokens: stopTokens,
+                        isCancelled: { cancelled.isSet }, onToken: { continuation.yield(.token($0)) })
+                    let stats = Self.stats(from: statistics, promptTokens: prompt.count)
+                    // Whether an agent's turns hit the cache is invisible from outside; this
+                    // line is how a client that busts it gets noticed.
+                    AppLog.write(String(
+                        format: "plain: prompt %d, cached %d (root %@, last %@), prefill %.1fs, %d tokens at %.1f tok/s",
+                        prompt.count, statistics.reusedPromptTokens,
+                        root.map(String.init) ?? "-", checkpoints.first.map(String.init) ?? "-",
+                        statistics.prefillSeconds, statistics.tokens, stats.tokensPerSecond))
+                    continuation.yield(.finished(stats))
+                } catch {
+                    continuation.yield(.failed(error.localizedDescription))
+                }
+                continuation.finish()
+            }
+            thread.qualityOfService = .userInitiated
+            continuation.onTermination = { _ in cancelled.set() }
+            thread.start()
         } else {
             continuation.finish()
         }
         return stream
+    }
+
+    private static func stats(
+        from statistics: CachedPlainGenerator.Statistics, promptTokens: Int
+    ) -> GenerationStats {
+        var stats = GenerationStats()
+        stats.generatedTokens = statistics.tokens
+        stats.promptTokens = promptTokens
+        stats.cachedPromptTokens = statistics.reusedPromptTokens
+        // The first token arrives with the prefill, so the decode rate counts the rest.
+        let decodeSeconds = statistics.seconds - statistics.prefillSeconds
+        if decodeSeconds > 0, statistics.tokens > 1 {
+            stats.tokensPerSecond = Double(statistics.tokens - 1) / decodeSeconds
+        }
+        if statistics.prefillSeconds > 0 {
+            stats.promptTokensPerSecond =
+                Double(promptTokens - statistics.reusedPromptTokens) / statistics.prefillSeconds
+        }
+        return stats
     }
 
     private static func stats(
