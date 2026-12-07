@@ -2,13 +2,10 @@
 import Foundation
 import PackageDescription
 
-// mlx-swift-lm comes from a sibling checkout, not from GitHub: the Qwen3.5 MTP drafter
-// (Qwen35MTP.swift + Qwen35TextMTPRegistration.swift) is not in any released tag, and that
-// tree carries the local patch for the DFlash2 drafter port. mlx-swift itself is pulled
-// transitively from GitHub by that manifest.
 let package = Package(
     name: "Feynt",
     platforms: [.macOS(.v14)],
+    products: [.library(name: "FeyntInference", targets: ["FeyntInference"])],
     dependencies: [
         // Apple's package plus two patches this drafter needs: hidden states from a
         // chosen ladder of target layers, and capture/rollback of a speculative round's
@@ -27,6 +24,7 @@ let package = Package(
             name: "Feynt",
             dependencies: [
                 "FeyntStream",
+                "FeyntInference",
                 .product(name: "DFlashKit", package: "dflash-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
@@ -36,6 +34,14 @@ let package = Package(
                 .product(name: "Tokenizers", package: "swift-transformers"),
             ],
             path: "Sources/Feynt"),
+        .target(
+            name: "FeyntInference",
+            dependencies: [
+                "FeyntStream",
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+                .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),
+                .product(name: "Tokenizers", package: "swift-transformers"),
+            ]),
         // The low-memory runtime: Qwen3.5-MoE in Metal, routed experts streamed from SSD.
         // No MLX here on purpose - see Sources/FeyntStream/README.md.
         .target(name: "FeyntStream", path: "Sources/FeyntStream", exclude: ["Vendor/TurboFieldfare/LICENSE"]),

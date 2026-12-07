@@ -5,21 +5,21 @@ import MLXLMCommon
 /// Everything that turns OpenAI-shaped tool traffic into what a chat template expects, and
 /// the model's answer back into tool calls. Shared by both engines so a request behaves the
 /// same whether or not speculation is on.
-enum ToolBridge {
+package enum ToolBridge {
 
     /// Which dialect this model speaks. Resolution order matters: the loader knows best when
     /// it knows at all, and it only knows for models named in its registry — Feynt loads from
     /// a directory, so for everything else the chat template is the evidence. Guessing `.json`
     /// for an LFM2 model would parse none of its `<|tool_call_start|>` calls and leak the
     /// protocol into the answer instead.
-    static func format(for context: ModelContext, directory: URL?) -> ToolCallFormat {
+    package static func format(for context: ModelContext, directory: URL?) -> ToolCallFormat {
         if let declared = context.configuration.toolCallFormat { return declared }
         return format(directory: directory)
     }
 
     /// The dialect from the chat template alone, for an engine that has no MLX model
     /// configuration to ask.
-    static func format(directory: URL?) -> ToolCallFormat {
+    package static func format(directory: URL?) -> ToolCallFormat {
         if let template = chatTemplate(in: directory),
             let inferred = ToolCallFormat.inferred(fromChatTemplate: template)
         {
@@ -32,7 +32,7 @@ enum ToolBridge {
     ///
     /// An assistant turn that asked for tools has to carry the calls, and a `tool` turn has
     /// to name the call it answers — templates correlate on one or the other, so both go in.
-    static func messages(from turns: [EngineTurn]) -> [Chat.Message] {
+    package static func messages(from turns: [EngineTurn]) -> [Chat.Message] {
         turns.map { turn in
             switch turn.role {
             case .system: return .system(turn.content)
@@ -65,7 +65,7 @@ enum ToolBridge {
 
     /// A parsed call on its way out to a client: arguments back to JSON text, and an id the
     /// client can correlate, because not every format carries one.
-    static func engineCall(from call: ToolCall) -> EngineToolCall {
+    package static func engineCall(from call: ToolCall) -> EngineToolCall {
         let data = (try? JSONEncoder().encode(call.function.arguments)) ?? Data("{}".utf8)
         return EngineToolCall(
             id: call.id ?? "call_\(UUID().uuidString.prefix(24))",
