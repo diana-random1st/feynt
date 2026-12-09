@@ -136,6 +136,135 @@ enum MCPConfig {
         (error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String ?? error.localizedDescription
     }
 
+    /// mcp.json with one more server at the end of `mcpServers`, every other byte as it
+    /// was: the order and indentation are the user's. `data` nil or blank starts from an
+    /// empty file. A name already taken gets `-2`, `-3`... Throws on a file that is not
+    /// valid JSON or not UTF-8, which is then left alone.
+    static func adding(
+        _ name: String, url: URL, headers: [String] = [], to data: Data?
+    ) throws -> (data: Data, name: String) {
+        var text = ""
+        if let data {
+            // JSONSerialization also reads UTF-16 and UTF-32; editing those bytes as UTF-8
+            // would lose the file, so they are refused instead. Without a BOM their ASCII text
+            // is valid UTF-8 too, full of NUL bytes - which UTF-8 JSON never holds raw.
+            guard !data.contains(0), let decoded = String(data: data, encoding: .utf8) else {
+                throw Failure(message: "mcp.json is not UTF-8 text: save it as UTF-8, then add the server again")
+            }
+            text = decoded
+        }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = emptyFile }
+        let taken = Set(try parse(Data(text.utf8)).map(\.name))
+        var unique = name
+        var suffix = 2
+        while taken.contains(unique) {
+            unique = "\(name)-\(suffix)"
+            suffix += 1
+        }
+
+        func literal(_ value: String) -> String {
+            let data = try? JSONSerialization.data(
+                withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+            return data.map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        }
+        var value = "{\"url\": \(literal(url.absoluteString))"
+        if !headers.isEmpty {
+            value += ", \"headers\": {" + headers.map { "\(literal($0)): \"\"" }.joined(separator: ", ") + "}"
+        }
+        value += "}"
+        let member = "\(literal(unique)): \(value)"
+
+        var bytes = Array(text.utf8)
+        let spans = structure(bytes)
+        guard let rootOpen = spans.rootOpen, let rootClose = spans.rootClose else {
+            throw Failure(message: "mcp.json must be an object with an `mcpServers` object")
+        }
+        if let open = spans.serversOpen, let close = spans.serversClose {
+            insert(member, into: &bytes, open: open, close: close, firstKey: spans.serversFirstKey)
+        } else {
+            insert(
+                "\"mcpServers\": {\(member)}", into: &bytes, open: rootOpen, close: rootClose,
+                firstKey: spans.rootFirstKey)
+        }
+        return (Data(bytes), unique)
+    }
+
+    /// Adds `member` as the last member of the object between `open` and `close`, in the
+    /// layout the object already has: on a new line at the members' indentation, or on the
+    /// same line when the object is written compactly.
+    private static func insert(
+        _ member: String, into bytes: inout [UInt8], open: Int, close: Int, firstKey: Int?
+    ) {
+        let blank: Set<UInt8> = [0x20, 0x09]
+        var last = close - 1
+        while last > open, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[last]) { last -= 1 }
+
+        if let firstKey, last > open {
+            var start = firstKey
+            while start > 0, blank.contains(bytes[start - 1]) { start -= 1 }
+            let onOwnLine = start == 0 || bytes[start - 1] == 0x0A
+            let indent = String(decoding: bytes[start ..< firstKey], as: UTF8.self)
+            let text = onOwnLine ? ",\n\(indent)\(member)" : ", \(member)"
+            bytes.insert(contentsOf: Array(text.utf8), at: last + 1)
+        } else {
+            // An empty object: the opening line's indentation, two spaces deeper inside.
+            var lineStart = open
+            while lineStart > 0, bytes[lineStart - 1] != 0x0A { lineStart -= 1 }
+            var end = lineStart
+            while end < open, blank.contains(bytes[end]) { end += 1 }
+            let outer = String(decoding: bytes[lineStart ..< end], as: UTF8.self)
+            let text = "\n\(outer)  \(member)\n\(outer)"
+            bytes.replaceSubrange((open + 1) ..< close, with: Array(text.utf8))
+        }
+    }
+
+    /// Where the root object and the `mcpServers` object open and close, and where each
+    /// one's first key starts. For JSON that has already parsed.
+    private static func structure(_ bytes: [UInt8]) -> (
+        rootOpen: Int?, rootClose: Int?, rootFirstKey: Int?,
+        serversOpen: Int?, serversClose: Int?, serversFirstKey: Int?
+    ) {
+        var stack: [(key: String?, expectsKey: Bool, isObject: Bool, isServers: Bool)] = []
+        var rootOpen: Int?, rootClose: Int?, rootFirstKey: Int?
+        var serversOpen: Int?, serversClose: Int?, serversFirstKey: Int?
+        var index = 0
+        while index < bytes.count {
+            switch bytes[index] {
+            case UInt8(ascii: "\""):
+                var end = index + 1
+                while end < bytes.count, bytes[end] != UInt8(ascii: "\"") {
+                    end += bytes[end] == UInt8(ascii: "\\") ? 2 : 1
+                }
+                if let top = stack.last, top.isObject, top.expectsKey {
+                    let slice = Data(bytes[index ... min(end, bytes.count - 1)])
+                    let key = (try? JSONSerialization.jsonObject(with: slice, options: .fragmentsAllowed)) as? String
+                    stack[stack.count - 1].key = key
+                    stack[stack.count - 1].expectsKey = false
+                    if stack.count == 1, rootFirstKey == nil { rootFirstKey = index }
+                    if top.isServers, serversFirstKey == nil { serversFirstKey = index }
+                }
+                index = end
+            case UInt8(ascii: "{"):
+                let isServers = stack.count == 1 && stack[0].key == "mcpServers" && serversOpen == nil
+                if stack.isEmpty, rootOpen == nil { rootOpen = index }
+                if isServers { serversOpen = index }
+                stack.append((nil, true, true, isServers))
+            case UInt8(ascii: "["):
+                stack.append((nil, false, false, false))
+            case UInt8(ascii: "}"), UInt8(ascii: "]"):
+                if let top = stack.popLast() {
+                    if top.isServers { serversClose = index }
+                    if stack.isEmpty, top.isObject, rootClose == nil { rootClose = index }
+                }
+            case UInt8(ascii: ","):
+                if let top = stack.last, top.isObject { stack[stack.count - 1].expectsKey = true }
+            default: break
+            }
+            index += 1
+        }
+        return (rootOpen, rootClose, rootFirstKey, serversOpen, serversClose, serversFirstKey)
+    }
+
     /// The keys of the `mcpServers` object in file order. Called only on JSON that has
     /// already parsed, so it tracks strings and nesting and nothing else.
     static func serverOrder(_ data: Data) -> [String] {

@@ -25,6 +25,8 @@ enum MCPError: LocalizedError {
     case http(Int, String)
     case invalid(String)
     case commandNotFound(String)
+    /// The server answered 401: it needs a sign-in. Carries its WWW-Authenticate header.
+    case unauthorized(String?)
     /// An error already worded and redacted for the model and the log.
     case failed(String)
 
@@ -37,6 +39,7 @@ enum MCPError: LocalizedError {
         case .invalid(let message): return message
         case .commandNotFound(let command):
             return "command not found: \(command). Give the full path in mcp.json, or install it in /opt/homebrew/bin or /usr/local/bin"
+        case .unauthorized: return "the server needs a sign-in"
         case .failed(let message): return message
         }
     }
@@ -199,15 +202,21 @@ final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
 final class MCPHTTPTransport: MCPTransport, @unchecked Sendable {
     private let url: URL
     private let headers: [String: String]
+    /// The sign-in's token, unless mcp.json gives an Authorization header of its own.
+    private let auth: MCPTokenProvider?
     private let session = URLSession(configuration: .ephemeral)
     private let lock = NSLock()
     private var sessionID: String?
     private var protocolVersion: String?
+    /// The sign-in's header on the last request, for the DELETE that ends the session.
+    private var lastAuthorization: String?
     private var onMessage: (@Sendable (MCPMessage) -> Void)?
 
-    init(url: URL, headers: [String: String]) {
+    init(url: URL, headers: [String: String], auth: MCPTokenProvider? = nil) {
         self.url = url
         self.headers = headers
+        let ownHeader = headers.keys.contains { $0.lowercased() == "authorization" }
+        self.auth = ownHeader ? nil : auth
     }
 
     func start(
@@ -226,20 +235,39 @@ final class MCPHTTPTransport: MCPTransport, @unchecked Sendable {
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONSerialization.data(withJSONObject: message.object)
 
-        let (bytes, response) = try await session.bytes(for: request)
+        var sent = await authorized(request)
+        var (bytes, response) = try await session.bytes(for: sent)
+        // A rejected token gets one refresh and one more try; then the server needs a sign-in.
+        if (response as? HTTPURLResponse)?.statusCode == 401, let auth,
+            try await auth.rejected(sent: sent.value(forHTTPHeaderField: "Authorization"))
+        {
+            sent = await authorized(request)
+            (bytes, response) = try await session.bytes(for: sent)
+        }
         guard let http = response as? HTTPURLResponse else { throw MCPError.invalid("not an HTTP response") }
         if let id = http.value(forHTTPHeaderField: "Mcp-Session-Id"), !id.isEmpty {
             lock.withLock { sessionID = id }
         }
+        if http.statusCode == 401 {
+            throw MCPError.unauthorized(http.value(forHTTPHeaderField: "WWW-Authenticate"))
+        }
         guard (200 ..< 300).contains(http.statusCode) else {
+            // Read well past the 300 characters kept, so a token - a JWT runs past 300 - is
+            // masked whole before the cut, not cut first and left half visible.
             var body = Data()
             for try await byte in bytes {
                 body.append(byte)
-                if body.count >= 300 { break }
+                if body.count >= 65536 { break }
+            }
+            var text = String(decoding: body, as: UTF8.self)
+            // mcp.json's secrets are masked further up; a sign-in's token only the transport knows.
+            if self.auth != nil, let header = sent.value(forHTTPHeaderField: "Authorization"),
+                header.hasPrefix("Bearer "), header.count > 7
+            {
+                text = text.replacingOccurrences(of: String(header.dropFirst(7)), with: "•••")
             }
             throw MCPError.http(
-                http.statusCode,
-                String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+                http.statusCode, String(text.prefix(300)).trimmingCharacters(in: .whitespacesAndNewlines))
         }
         if http.statusCode == 202 { return }
 
@@ -283,12 +311,24 @@ final class MCPHTTPTransport: MCPTransport, @unchecked Sendable {
             request.httpMethod = "DELETE"
             request.timeoutInterval = 1
             apply(to: &request)
+            // The server ends the session only for a request it can authorize.
+            if let header = lock.withLock({ lastAuthorization }) {
+                request.setValue(header, forHTTPHeaderField: "Authorization")
+            }
             request.setValue(id, forHTTPHeaderField: "Mcp-Session-Id")
             let done = DispatchSemaphore(value: 0)
             session.dataTask(with: request) { _, _, _ in done.signal() }.resume()
             _ = done.wait(timeout: .now() + 1)
         }
         session.invalidateAndCancel()
+    }
+
+    private func authorized(_ request: URLRequest) async -> URLRequest {
+        guard let auth, let header = await auth.authorization() else { return request }
+        lock.withLock { lastAuthorization = header }
+        var request = request
+        request.setValue(header, forHTTPHeaderField: "Authorization")
+        return request
     }
 
     private func apply(to request: inout URLRequest) {
@@ -380,6 +420,8 @@ actor MCPClient {
             return tools
         } catch let error as CancellationError {
             throw error
+        } catch MCPError.unauthorized(let challenge) {
+            throw MCPError.unauthorized(challenge)
         } catch {
             throw MCPError.failed(redact(error.localizedDescription))
         }

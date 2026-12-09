@@ -50,9 +50,10 @@ final class HTTPResponder: @unchecked Sendable {
         handler?()
     }
 
-    func send(status: Int, contentType: String, body: Data) {
+    func send(status: Int, contentType: String, body: Data, headers: [String: String] = [:]) {
         var head = "HTTP/1.1 \(status) \(Self.reason(status))\r\n"
         head += "Content-Type: \(contentType)\r\n"
+        for (name, value) in headers.sorted(by: { $0.key < $1.key }) { head += "\(name): \(value)\r\n" }
         head += "Content-Length: \(body.count)\r\n"
         head += "Connection: close\r\n\r\n"
         var payload = Data(head.utf8)
@@ -103,6 +104,8 @@ final class HTTPResponder: @unchecked Sendable {
         switch status {
         case 200: return "OK"
         case 202: return "Accepted"
+        case 302: return "Found"
+        case 401: return "Unauthorized"
         case 400: return "Bad Request"
         case 403: return "Forbidden"
         case 404: return "Not Found"

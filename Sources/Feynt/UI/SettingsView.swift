@@ -6,6 +6,7 @@ struct SettingsView: View {
     @ObservedObject var api: APIServer
     @ObservedObject var mcp: MCPServers
     @State private var installStatus: String?
+    @State private var browsingCatalog = false
 
     var body: some View {
         Form {
@@ -58,10 +59,17 @@ struct SettingsView: View {
                 }
                 ForEach(mcp.statuses) { server in
                     LabeledContent {
-                        Text(server.state.label)
-                            .foregroundStyle(isFailure(server.state) ? .red : .secondary)
-                            .lineLimit(3)
-                            .textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            Text(server.state.label)
+                                .foregroundStyle(isFailure(server.state) ? .red : .secondary)
+                                .lineLimit(3)
+                                .textSelection(.enabled)
+                            if case .needsSignIn = server.state {
+                                Button("Sign in") { Task { await mcp.signIn(server.name) } }
+                            } else if server.signedIn {
+                                Button("Sign out") { mcp.signOut(server.name) }
+                            }
+                        }
                     } label: {
                         HStack(spacing: 6) {
                             Text(server.name)
@@ -73,9 +81,11 @@ struct SettingsView: View {
                     }
                 }
                 HStack {
+                    Button("Browse catalog") { browsingCatalog = true }
                     Button("Edit config") { mcp.openConfig() }
                     Button("Reload") { mcp.reload() }
                 }
+                .sheet(isPresented: $browsingCatalog) { MCPCatalogView(servers: mcp) }
                 Text("The chat offers every server's tools. Agents served over MCP and A2A get "
                     + "only servers marked \"trusted\": true, and those calls run without asking.")
                     .font(.caption).foregroundStyle(.secondary)
