@@ -342,7 +342,8 @@ extension APIServer {
                 // A schema-bound answer is JSON from its first token, so the model cannot
                 // also call tools; it works from the prompt and the files.
                 let toolsOn = (arguments["tools"] as? Bool) ?? true
-                let tools = toolsOn && format == nil ? LocalTools(workspace: workspace) : nil
+                let tools = await withTrustedMCP(
+                    toolsOn && format == nil ? LocalTools(workspace: workspace) : nil)
 
                 var turns: [EngineTurn] = []
                 if let system = arguments["system"] as? String, !system.isEmpty {

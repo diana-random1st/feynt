@@ -70,10 +70,13 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
     let a2a = A2ARegistry()
     unowned let engine: EngineController
     let settings: AppSettings
+    /// MCP servers whose tools the agent endpoints may offer: the trusted ones only.
+    let mcp: MCPServers
 
-    init(engine: EngineController, settings: AppSettings) {
+    init(engine: EngineController, settings: AppSettings, mcp: MCPServers) {
         self.engine = engine
         self.settings = settings
+        self.mcp = mcp
     }
 
     var baseURL: String { "http://127.0.0.1:\(settings.port)/v1" }

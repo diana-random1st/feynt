@@ -201,6 +201,10 @@ extension APIServer {
         if let workspace = tools.workspace {
             hint += " File tools work inside the folder \(workspace.root.path); paths are relative to it."
         }
+        if !tools.mcp.tools.isEmpty {
+            hint += " Tools named `server__tool` come from MCP servers the user connected; call "
+                + "them when a question needs what their descriptions say they do."
+        }
         return hint
     }
 
@@ -211,6 +215,15 @@ extension APIServer {
         await gate.acquire()
         defer { Task { await gate.release() } }
         return try await body()
+    }
+
+    /// `tools` plus the tools of the trusted MCP servers, for a request from another agent.
+    /// Nobody on this side approves its calls, so a server the user did not mark as trusted
+    /// is never offered here. No tools stays no tools, and starts no server.
+    func withTrustedMCP(_ tools: LocalTools?) async -> LocalTools? {
+        guard var tools else { return nil }
+        tools.mcp = await mcp.toolSet(trustedOnly: true)
+        return tools
     }
 
     /// The tools for a request that may name a folder. A folder that does not exist is an

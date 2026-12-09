@@ -4,6 +4,7 @@ struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var engine: EngineController
     @ObservedObject var api: APIServer
+    @ObservedObject var mcp: MCPServers
     @State private var installStatus: String?
 
     var body: some View {
@@ -48,6 +49,38 @@ struct SettingsView: View {
                     value: $settings.maxTokens, in: 256 ... 32768, step: 256)
             }
 
+            Section("MCP servers") {
+                if let error = mcp.configError {
+                    Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                } else if mcp.statuses.isEmpty {
+                    Text("No servers yet. List them in mcp.json, in Claude Desktop's format.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(mcp.statuses) { server in
+                    LabeledContent {
+                        Text(server.state.label)
+                            .foregroundStyle(isFailure(server.state) ? .red : .secondary)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(server.name)
+                            Text(server.kind).font(.caption).foregroundStyle(.secondary)
+                            if server.trusted {
+                                Text("trusted").font(.caption).foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    Button("Edit config") { mcp.openConfig() }
+                    Button("Reload") { mcp.reload() }
+                }
+                Text("The chat offers every server's tools. Agents served over MCP and A2A get "
+                    + "only servers marked \"trusted\": true, and those calls run without asking.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("Memory") {
                 Picker("Unload the model when idle", selection: $settings.idleTimeout) {
                     ForEach(AppSettings.idleChoices, id: \.self) { value in
@@ -86,6 +119,11 @@ struct SettingsView: View {
             LabeledContent(title, value: url).textSelection(.enabled)
             Button("Copy") { Pasteboard.copy(url) }
         }
+    }
+
+    private func isFailure(_ state: MCPServers.State) -> Bool {
+        if case .failed = state { return true }
+        return false
     }
 
     private func openLog() {

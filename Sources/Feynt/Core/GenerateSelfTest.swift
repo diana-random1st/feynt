@@ -65,7 +65,7 @@ private var probeTools: [[String: any Sendable]]? {
     if CommandLine.arguments.contains("--chat") {
         let settings = AppState.shared.settings
         settings.selectedModelID = spec.id
-        let chat = ChatStore(engine: engine, settings: settings)
+        let chat = ChatStore(engine: engine, settings: settings, mcp: AppState.shared.mcp)
         chat.toolsEnabled = true
         chat.workspace = CommandLine.arguments.firstIndex(of: "--workspace")
             .flatMap { CommandLine.arguments.count > $0 + 1 ? CommandLine.arguments[$0 + 1] : nil }

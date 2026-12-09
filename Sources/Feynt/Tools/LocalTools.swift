@@ -1,14 +1,18 @@
 import Foundation
 
-/// The tools a local model may call on its own: look things up, nothing more.
+/// The tools a local model may call on its own: the built-in ones look things up, nothing
+/// more, and after them come the tools of the MCP servers this request may use.
 ///
-/// Read-only on purpose. A model this size handles "find where X is defined and summarise it"
-/// well and multi-step edits badly, and every tool here can run without asking anyone - which
-/// matters, because when Feynt answers another agent over MCP or A2A there is no human on the
-/// other end to approve a write or a shell command. The file tools are confined to one folder
-/// (`Workspace`); without one, only `web_fetch` is offered.
+/// The built-in tools are read-only on purpose. A model this size handles "find where X is
+/// defined and summarise it" well and multi-step edits badly, and every tool here can run
+/// without asking anyone - which matters, because when Feynt answers another agent over MCP
+/// or A2A there is no human on the other end to approve a write or a shell command. That is
+/// why those requests get only the MCP servers the user marked as trusted. The file tools
+/// are confined to one folder (`Workspace`); without one, only `web_fetch` is offered.
 struct LocalTools: Sendable {
     let workspace: Workspace?
+    /// Tools of connected MCP servers, named `<server>__<tool>`; none by default.
+    var mcp = MCPToolSet()
 
     /// What the model is told it has, in the OpenAI shape the chat template renders.
     var definitions: [[String: any Sendable]] {
@@ -46,7 +50,7 @@ struct LocalTools: Sendable {
             "Fetch a public web page and return its text.",
             properties: ["url": ["type": "string", "description": "http or https URL."]],
             required: ["url"]))
-        return tools
+        return tools + mcp.definitions
     }
 
     var names: Set<String> {
@@ -57,6 +61,14 @@ struct LocalTools: Sendable {
     /// model asked for something, and "that file is outside the folder" is an answer it can
     /// act on, where an exception would only end the turn.
     func run(_ call: EngineToolCall) async -> (text: String, isError: Bool) {
+        if let tool = mcp.tool(named: call.name) {
+            do {
+                let outcome = try await tool.client.call(tool: tool.remoteName, argumentsJSON: call.argumentsJSON)
+                return (Self.clip(outcome.text), outcome.isError)
+            } catch {
+                return (error.localizedDescription, true)
+            }
+        }
         let arguments = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8)))
             as? [String: Any] ?? [:]
         do {

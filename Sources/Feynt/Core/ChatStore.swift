@@ -46,11 +46,13 @@ final class ChatStore: ObservableObject {
 
     private let engine: EngineController
     private let settings: AppSettings
+    private let mcp: MCPServers
     private var streamTask: Task<Void, Never>?
 
-    init(engine: EngineController, settings: AppSettings) {
+    init(engine: EngineController, settings: AppSettings, mcp: MCPServers) {
         self.engine = engine
         self.settings = settings
+        self.mcp = mcp
         thinkingEnabled = settings.thinkingByDefault
         toolsEnabled = (UserDefaults.standard.object(forKey: "chatToolsEnabled") as? Bool) ?? true
         // A folder that has since been moved or deleted is forgotten rather than offered.
@@ -82,7 +84,7 @@ final class ChatStore: ObservableObject {
         // Prior turns go back with every request; the engine keeps no session of its own.
         let history = messages.dropLast().map(\.engineTurn)
         let thinking = thinkingEnabled
-        let tools = toolsEnabled ? LocalTools(workspace: workspace) : nil
+        var tools = toolsEnabled ? LocalTools(workspace: workspace) : nil
         let spec = settings.selectedModel
 
         streamTask = Task { [weak self] in
@@ -91,6 +93,9 @@ final class ChatStore: ObservableObject {
                 self.finishStream(error: "No model loaded")
                 return
             }
+            // The chat window offers every connected MCP server; the first message with
+            // tools on starts them.
+            if tools != nil { tools?.mcp = await self.mcp.toolSet(trustedOnly: false) }
             var current = placeholder.id
             var needsBubble = false
             let started = Date()

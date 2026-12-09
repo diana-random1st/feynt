@@ -33,7 +33,7 @@ struct MainWindowView: View {
                 .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
             ModelView(engine: engine, settings: settings, downloader: downloader)
                 .tabItem { Label("Model", systemImage: "cpu") }
-            SettingsView(settings: settings, engine: engine, api: api)
+            SettingsView(settings: settings, engine: engine, api: api, mcp: api.mcp)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }
         .frame(minWidth: 720, minHeight: 520)

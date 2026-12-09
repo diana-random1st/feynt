@@ -14,6 +14,7 @@ final class AppState: ObservableObject {
     let downloader: ModelDownloader
     let chat: ChatStore
     let api: APIServer
+    let mcp: MCPServers
     let updates: UpdateChecker
 
     private init() {
@@ -42,12 +43,14 @@ final class AppState: ObservableObject {
                 return DFlashEngine(
                     fallback: MLXEngine(), drafterKind: spec.drafterKind, adapterDirectory: adapter)
             }, settings: settings)
-        let api = APIServer(engine: engine, settings: settings)
+        let mcp = MCPServers()
+        let api = APIServer(engine: engine, settings: settings, mcp: mcp)
+        self.mcp = mcp
         self.settings = settings
         self.engine = engine
         self.api = api
         self.downloader = ModelDownloader()
-        self.chat = ChatStore(engine: engine, settings: settings)
+        self.chat = ChatStore(engine: engine, settings: settings, mcp: mcp)
         self.updates = UpdateChecker(settings: settings)
         // Listening from launch, not from the first load: a client should be able to wake a
         // configured model by asking for a completion, the same way it wakes one after the

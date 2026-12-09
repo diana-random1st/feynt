@@ -296,7 +296,7 @@ extension APIServer {
             do {
                 let result = try await self.completeLocally(
                     turns: turns, spec: request.spec, maxTokens: request.maxTokens,
-                    tools: request.tools, onText: onText)
+                    tools: await self.withTrustedMCP(request.tools), onText: onText)
                 guard var done = self.a2a.tasks[taskId], !done.isTerminal else { return }
                 // The transcript, not the last round: a streaming client has already been sent
                 // every word, and the artifact it can fetch later should match what it saw.

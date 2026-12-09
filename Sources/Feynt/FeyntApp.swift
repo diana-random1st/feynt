@@ -139,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         AppLog.write("app terminating")
+        // Before the process exits, so no stdio server outlives Feynt and HTTP sessions end.
+        MainActor.assumeIsolated { AppState.shared.mcp.shutdown() }
         Task { @MainActor in await AppState.shared.engine.unloadAll() }
     }
 
