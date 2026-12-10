@@ -1,0 +1,137 @@
+import Foundation
+
+// @s5d:component comp.agent-cli
+// @s5d:decision decision.feynt.agent-cli
+
+/// What the terminal shows while the agent works.
+public protocol AgentOutput: Sendable {
+    func text(_ chunk: String)
+    func reasoning(_ chunk: String)
+    func toolStarted(_ call: AgentToolCall)
+    func toolFinished(_ call: AgentToolCall, _ outcome: ToolOutcome)
+    func requestFinished(_ usage: AgentUsage)
+}
+
+/// One conversation: the user's messages, the model's replies and the tool rounds between.
+///
+/// The transcript is kept in OpenAI's message shapes and sent whole each time; the app's
+/// prefix cache makes a round cost its new tokens. Nothing in the system prompt changes
+/// between requests - no clock, no status - so the cached prefix stays valid.
+public final class AgentSession {
+    public typealias Complete = ([[String: Any]], [[String: Any]]) -> AsyncThrowingStream<AgentEvent, Error>
+
+    public enum Ending: Sendable, Equatable {
+        case answered
+        /// `maxTurns` requests were sent and the model still asked for tools.
+        case turnLimit
+    }
+
+    public private(set) var messages: [[String: Any]]
+    /// The first request's usage: what the system prompt and the tool list cost.
+    public private(set) var firstUsage: AgentUsage?
+    private let tools: AgentTools
+    private let complete: Complete
+    private let output: any AgentOutput
+    private let maxTurns: Int
+
+    public init(tools: AgentTools, maxTurns: Int, output: any AgentOutput, complete: @escaping Complete) {
+        self.tools = tools
+        self.maxTurns = max(maxTurns, 1)
+        self.output = output
+        self.complete = complete
+        messages = [["role": "system", "content": Self.systemPrompt(folder: tools.workspace.root.path, network: tools.sandbox.network)]]
+    }
+
+    static func systemPrompt(folder: String, network: Bool) -> String {
+        """
+        You are Feynt, a coding agent in the user's terminal. You work in the folder \(folder) \
+        with these tools: read_file, list_files, grep, edit_file, write_file and bash.
+
+        How to work:
+        - Look before you change: find the code with grep and list_files, and read a file \
+        before you edit it.
+        - Make the smallest change that does the task. Use edit_file for a change inside a \
+        file; old_text must be copied exactly from the file and be unique in it.
+        - After changing code, run the project's tests or build with bash when it has them, \
+        and fix what you broke.
+        - File paths are relative to the folder. Files outside it and credential files \
+        cannot be read or written.
+        - bash runs in a sandbox: it can write only inside the folder and temporary \
+        directories, cannot write .git/config or git hooks, and \(network ? "has network access" : "has no network access"). \
+        A background job does not outlive its command.
+        - The user approves edits and commands. When a call is refused, do not repeat it: \
+        say what you wanted to do and ask.
+
+        When the task is done, answer in a few lines: what you changed and what you ran to \
+        check it. Say plainly when something failed or was not checked.
+        """
+    }
+
+    /// Forgets the conversation, keeping the system prompt.
+    public func clear() {
+        messages.removeSubrange(1...)
+    }
+
+    /// Sends `text` and runs tool rounds until the model answers without a call. On an
+    /// error or a cancellation every call still without a result gets one that says so: the
+    /// transcript stays well-formed, and the model keeps knowing what did run.
+    @discardableResult
+    public func send(_ text: String) async throws -> (answer: String, ending: Ending) {
+        messages.append(["role": "user", "content": text])
+        var pending: [AgentToolCall] = []
+        do {
+            for _ in 0 ..< maxTurns {
+                var reply = ""
+                var calls: [AgentToolCall] = []
+                for try await event in self.complete(messages, AgentTools.definitions) {
+                    switch event {
+                    case .text(let chunk):
+                        reply += chunk
+                        output.text(chunk)
+                    case .reasoning(let chunk):
+                        output.reasoning(chunk)
+                    case .finished(let made, let usage):
+                        calls = made
+                        if firstUsage == nil { firstUsage = usage }
+                        output.requestFinished(usage)
+                    }
+                }
+                try Task.checkCancellation()
+                var message: [String: Any] = ["role": "assistant", "content": reply]
+                if !calls.isEmpty {
+                    message["tool_calls"] = calls.map {
+                        [
+                            "id": $0.id, "type": "function",
+                            "function": ["name": $0.name, "arguments": $0.argumentsJSON],
+                        ] as [String: Any]
+                    }
+                }
+                messages.append(message)
+                guard !calls.isEmpty else { return (reply, .answered) }
+                pending = calls
+                for call in calls {
+                    try Task.checkCancellation()
+                    output.toolStarted(call)
+                    let outcome = await tools.run(call.name, argumentsJSON: call.argumentsJSON)
+                    output.toolFinished(call, outcome)
+                    messages.append([
+                        "role": "tool", "tool_call_id": call.id, "name": call.name, "content": outcome.text,
+                    ])
+                    pending.removeFirst()
+                }
+            }
+            return ("", .turnLimit)
+        } catch {
+            for call in pending {
+                messages.append([
+                    "role": "tool", "tool_call_id": call.id, "name": call.name,
+                    "content": "Interrupted by the user before this call ran.",
+                ])
+            }
+            // A message that got no reply at all is taken back, so the next one does not
+            // follow it as a second user turn.
+            if messages.last?["role"] as? String == "user" { messages.removeLast() }
+            throw error
+        }
+    }
+}

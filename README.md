@@ -282,6 +282,48 @@ Both refuse a request whose `Origin` is a website rather than this machine, whic
 keeps a page in a browser from driving them through DNS rebinding. Generation on either
 waits its turn behind the OpenAI endpoint: there is one GPU.
 
+## The `feynt` command
+
+A coding agent for the terminal, on the model the app has loaded. Homebrew links it; from
+a DMG install it is `/Applications/Feynt.app/Contents/MacOS/feynt-cli`.
+
+```sh
+cd my-project
+feynt                                   # a session in this folder
+feynt -p "the tests fail, fix them"     # one task, the answer on stdout
+```
+
+It reads, searches, edits files and runs shell commands in the folder it was started in.
+Reads are free. An edit or a command is shown first and waits for `y`, `n` or `a` (yes to
+that kind for the rest of the session); `--auto edits` and `--auto all` skip the question.
+Without a terminal to ask and without `--auto`, nothing is changed.
+
+Every shell command runs under `sandbox-exec`, approved or not: it can write only inside
+the folder and the temporary directories, cannot read `~/.ssh`, `~/.aws` and the other
+credential directories, and has no network unless `--network` is given - and then the
+internet only, not the sockets of tmux, Docker or the ssh agent. It cannot start a launchd
+job, open an application, send an Apple event, change a preference, attach a debugger to
+another process or write the clipboard, it has no terminal to type into, and a job it
+leaves in the background is killed when the command ends. It cannot move the folder. File tools refuse paths outside the folder, credential files such
+as `.env`, and anything inside `.git`. In a `.git`, wherever it is, a command can write only what
+committing, branching, merging and rebasing write: not the config, hooks or anything else,
+so `git init`, `git clone`, `git config` and `git remote add` are yours to run. A tool
+that keeps a cache in your home folder cannot write it there. A command sees your
+environment variables, as any command you run does.
+
+The sandbox limits what a command reaches while it runs. It guards against a model that
+was talked into something by a file it read; it is not a wall against code written to
+break out, and it says nothing about the folder afterwards. What the agent wrote there - a
+Makefile, a test, a bare repository in a subfolder that git would take its config from -
+runs unsandboxed when you or your tools run it later, so read the changes as you would a
+stranger's pull request. `git config --global safe.bareRepository explicit` closes the
+last of those.
+
+Its tools run in the `feynt` process and talk to the app over `/v1/chat/completions`, so
+the model is loaded once and the prefix cache is shared. The system prompt and six tools
+take about 1,000 tokens: on Qwen4 a fix-the-failing-test task takes about 6 s with the
+model warm. `--think`, `--model`, `--port` and `--max-turns` are in `feynt --help`.
+
 ## Diagnosing a download
 
 ```sh

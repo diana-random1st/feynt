@@ -1,4 +1,5 @@
 import Foundation
+import FeyntAgent
 
 /// What the agent protocols need from the engine: one conversation in, one answer out.
 ///

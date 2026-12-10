@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import FeyntAgent
 
 struct ChatView: View {
     @EnvironmentObject private var state: AppState

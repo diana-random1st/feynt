@@ -11,6 +11,8 @@ cask "feynt" do
   depends_on arch: :arm64
 
   app "Feynt.app"
+  # The terminal agent: `feynt` in a project folder.
+  binary "#{appdir}/Feynt.app/Contents/MacOS/feynt-cli", target: "feynt"
 
   # Models and the prefix cache live here; a plain uninstall would strip the
   # download too, which is not what someone reinstalling wants.

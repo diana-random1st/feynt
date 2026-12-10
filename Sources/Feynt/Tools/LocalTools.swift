@@ -1,4 +1,5 @@
 import Foundation
+import FeyntAgent
 
 /// The tools a local model may call on its own: the built-in ones look things up, nothing
 /// more, and after them come the tools of the MCP servers this request may use.

@@ -1,0 +1,436 @@
+import Foundation
+
+// @s5d:component comp.agent-cli
+// @s5d:decision decision.feynt.agent-cli
+
+/// What a call that changes something is: the user approves each kind separately.
+public enum ApprovalKind: String, Sendable {
+    case edit, command
+}
+
+public enum ApprovalAnswer: Sendable {
+    case yes, no
+    /// Yes, and to every later call of this kind in the session.
+    case always
+}
+
+/// Which calls run without asking.
+public enum AutoMode: String, Sendable {
+    case none, edits, all
+}
+
+/// Asks the user. `nil` means there is nobody to ask - no terminal - and the call is refused.
+public protocol AgentApprover: Sendable {
+    func ask(_ kind: ApprovalKind, _ summary: String) async -> ApprovalAnswer?
+}
+
+public struct ToolOutcome: Sendable, Equatable {
+    public let text: String
+    public let isError: Bool
+    /// One line for the terminal: what happened, not the content.
+    public let note: String
+}
+
+/// The agent's tools. They run in this process, in the folder the agent started in: reads
+/// freely, edits and commands after approval, commands inside the sandbox.
+public final class AgentTools: @unchecked Sendable {
+    public let workspace: Workspace
+    let sandbox: Sandbox
+    let auto: AutoMode
+    let approver: any AgentApprover
+
+    private let lock = NSLock()
+    private var always: Set<ApprovalKind> = []
+    private var running: Sandbox.Running?
+
+    public static let resultLimit = 16_000
+    static let maximumMatches = 100
+    static let maximumFiles = 300
+
+    public init(workspace: Workspace, sandbox: Sandbox, auto: AutoMode, approver: any AgentApprover) {
+        self.workspace = workspace
+        self.sandbox = sandbox
+        self.auto = auto
+        self.approver = approver
+    }
+
+    /// Stops the command that is running, if one is. For Ctrl-C.
+    public func interrupt() {
+        lock.withLock { running }?.stop()
+    }
+
+    // MARK: - Definitions
+
+    public static let definitions: [[String: Any]] = [
+        function(
+            "read_file", "Read a text file. Lines come numbered. Long files: pass offset and limit.",
+            ["path": string("File path, relative to the working folder"),
+             "offset": integer("First line to read, from 1"), "limit": integer("How many lines, default 400")],
+            required: ["path"]),
+        function(
+            "list_files", "List files in the working folder, optionally only those matching a glob.",
+            ["pattern": string("Glob such as Sources/**/*.swift")], required: []),
+        function(
+            "grep", "Search file contents with a regular expression. Returns path:line: text.",
+            ["pattern": string("Regular expression"), "files": string("Glob limiting which files are searched")],
+            required: ["pattern"]),
+        function(
+            "edit_file",
+            "Replace one exact occurrence of old_text with new_text in a file. old_text must occur "
+                + "exactly once: include enough surrounding lines to make it unique.",
+            ["path": string("File path"), "old_text": string("Exact text to replace"),
+             "new_text": string("Replacement text")],
+            required: ["path", "old_text", "new_text"]),
+        function(
+            "write_file", "Create a file or replace its whole content. Use edit_file to change part of a file.",
+            ["path": string("File path"), "content": string("The whole new content")],
+            required: ["path", "content"]),
+        function(
+            "bash", "Run a shell command in the working folder and return its output and exit status.",
+            ["command": string("The command line")], required: ["command"]),
+    ]
+
+    private static func string(_ description: String) -> [String: Any] {
+        ["type": "string", "description": description]
+    }
+
+    private static func integer(_ description: String) -> [String: Any] {
+        ["type": "integer", "description": description]
+    }
+
+    private static func function(
+        _ name: String, _ description: String, _ properties: [String: Any], required: [String]
+    ) -> [String: Any] {
+        [
+            "type": "function",
+            "function": [
+                "name": name, "description": description,
+                "parameters": ["type": "object", "properties": properties, "required": required],
+            ] as [String: Any],
+        ]
+    }
+
+    // MARK: - Running
+
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    public func run(_ name: String, argumentsJSON: String) async -> ToolOutcome {
+        do {
+            guard let arguments = try JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)) as? [String: Any]
+            else { throw Failure(message: "the arguments are not a JSON object") }
+            switch name {
+            case "read_file": return try readFile(arguments)
+            case "list_files": return try listFiles(arguments)
+            case "grep": return try grep(arguments)
+            case "edit_file": return try await editFile(arguments)
+            case "write_file": return try await writeFile(arguments)
+            case "bash": return try await bash(arguments)
+            default: throw Failure(message: "there is no tool named \(name)")
+            }
+        } catch {
+            let message = error.localizedDescription
+            return ToolOutcome(text: "Error: \(message)", isError: true, note: message)
+        }
+    }
+
+    private func text(_ arguments: [String: Any], _ key: String) throws -> String {
+        guard let value = arguments[key] as? String else {
+            throw Failure(message: "the argument \"\(key)\" is missing")
+        }
+        return value
+    }
+
+    /// `nil` when the call may run, otherwise what the model is told.
+    private func refusal(_ kind: ApprovalKind, _ summary: String) async -> String? {
+        if auto == .all || (auto == .edits && kind == .edit) { return nil }
+        if lock.withLock({ always.contains(kind) }) { return nil }
+        switch await approver.ask(kind, summary) {
+        case .yes: return nil
+        case .always:
+            lock.withLock { _ = always.insert(kind) }
+            return nil
+        case .no:
+            return "The user refused this \(kind == .edit ? "change" : "command"). Do not retry it; ask what to do instead."
+        case nil:
+            return "Not approved: there is no terminal to ask the user, and feynt was not started with --auto."
+        }
+    }
+
+    private func readFile(_ arguments: [String: Any]) throws -> ToolOutcome {
+        let path = try text(arguments, "path")
+        let url = try workspace.resolve(path)
+        let content = try self.content(of: url)
+        var lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+        // The newline that ends the file does not start another line.
+        if lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
+        let offset = max((arguments["offset"] as? Int) ?? 1, 1)
+        let limit = min(max((arguments["limit"] as? Int) ?? 400, 1), 2000)
+        guard offset <= max(lines.count, 1) else {
+            throw Failure(message: "\(workspace.display(url)) has \(lines.count) lines; offset \(offset) is past the end")
+        }
+        let end = min(offset - 1 + limit, lines.count)
+        var body = lines[(offset - 1) ..< end].enumerated()
+            .map { "\(offset + $0.offset)\t\($0.element)" }.joined(separator: "\n")
+        if end < lines.count { body += "\n(\(lines.count - end) more lines; read on with offset \(end + 1))" }
+        return ToolOutcome(
+            text: Self.clipped(body), isError: false, note: "\(end - offset + 1) of \(lines.count) lines")
+    }
+
+    private func listFiles(_ arguments: [String: Any]) throws -> ToolOutcome {
+        let matcher = try (arguments["pattern"] as? String).flatMap { $0.isEmpty ? nil : $0 }.map(Self.glob)
+        var found: [String] = []
+        var more = 0
+        for url in files() {
+            let name = workspace.display(url)
+            if let matcher, !Self.matches(matcher, name) { continue }
+            if found.count < Self.maximumFiles { found.append(name) } else { more += 1 }
+        }
+        guard !found.isEmpty else { return ToolOutcome(text: "No files match.", isError: false, note: "0 files") }
+        var body = found.sorted().joined(separator: "\n")
+        if more > 0 { body += "\n(\(more) more; narrow the pattern)" }
+        return ToolOutcome(text: Self.clipped(body), isError: false, note: "\(found.count + more) files")
+    }
+
+    private func grep(_ arguments: [String: Any]) throws -> ToolOutcome {
+        let pattern = try text(arguments, "pattern")
+        let expression: NSRegularExpression
+        do {
+            expression = try NSRegularExpression(pattern: pattern)
+        } catch {
+            throw Failure(message: "\(pattern) is not a valid regular expression")
+        }
+        let matcher = try (arguments["files"] as? String).flatMap { $0.isEmpty ? nil : $0 }.map(Self.glob)
+        var matches: [String] = []
+        scan: for url in files() {
+            let name = workspace.display(url)
+            if let matcher, !Self.matches(matcher, name) { continue }
+            guard Self.size(of: url) < 2_000_000, let content = try? self.content(of: url) else { continue }
+            for (index, line) in content.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                let line = String(line)
+                let range = NSRange(line.startIndex..., in: line)
+                guard expression.firstMatch(in: line, range: range) != nil else { continue }
+                matches.append("\(name):\(index + 1): \(line.prefix(240))")
+                if matches.count >= Self.maximumMatches { break scan }
+            }
+        }
+        guard !matches.isEmpty else { return ToolOutcome(text: "No matches.", isError: false, note: "0 matches") }
+        var body = matches.joined(separator: "\n")
+        if matches.count >= Self.maximumMatches { body += "\n(stopped at \(Self.maximumMatches) matches)" }
+        return ToolOutcome(text: Self.clipped(body), isError: false, note: "\(matches.count) matches")
+    }
+
+    private func editFile(_ arguments: [String: Any]) async throws -> ToolOutcome {
+        let path = try text(arguments, "path")
+        let old = try text(arguments, "old_text")
+        let new = try text(arguments, "new_text")
+        let url = try writable(path)
+        let name = workspace.display(url)
+        guard !old.isEmpty else { throw Failure(message: "old_text is empty; use write_file to create a file") }
+        /// The file with the one occurrence replaced, or why not.
+        func edited() throws -> String {
+            let content = try self.content(of: url)
+            let count = content.components(separatedBy: old).count - 1
+            guard count == 1 else {
+                throw Failure(
+                    message: count == 0
+                        ? "old_text does not occur in \(name); read the file and copy the text exactly"
+                        : "old_text occurs \(count) times in \(name); include more surrounding lines")
+            }
+            return content.replacingOccurrences(of: old, with: new)
+        }
+        _ = try edited()
+        let summary = "edit \(AgentText.visible(name))\n" + Self.change(old: old, new: new)
+        if let refused = await refusal(.edit, summary) { return ToolOutcome(text: refused, isError: true, note: "refused") }
+        // The user took a while to answer: the path is checked and the file read again, so
+        // neither a folder swapped for a link nor their own edit in between is written over.
+        guard try writable(path) == url else { throw Failure(message: "\(name) moved while waiting for approval") }
+        try Data(try edited().utf8).write(to: url, options: .atomic)
+        return ToolOutcome(text: "Edited \(name).", isError: false, note: "edited")
+    }
+
+    private func writeFile(_ arguments: [String: Any]) async throws -> ToolOutcome {
+        let path = try text(arguments, "path")
+        let content = try text(arguments, "content")
+        let url = try writable(path)
+        let name = workspace.display(url)
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        guard !isDirectory.boolValue else { throw Failure(message: "\(name) is a folder") }
+        let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+        var summary =
+            "\(exists ? "overwrite" : "create") \(AgentText.visible(name)) (\(lines.count) line\(lines.count == 1 ? "" : "s"))\n"
+        summary += lines.map { "+ \(AgentText.visible(String($0)))" }.joined(separator: "\n")
+        if let refused = await refusal(.edit, summary) { return ToolOutcome(text: refused, isError: true, note: "refused") }
+        guard try writable(path) == url else { throw Failure(message: "\(name) moved while waiting for approval") }
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: url, options: .atomic)
+        return ToolOutcome(
+            text: "\(exists ? "Replaced" : "Created") \(name).", isError: false,
+            note: exists ? "replaced" : "created")
+    }
+
+    private func bash(_ arguments: [String: Any]) async throws -> ToolOutcome {
+        let command = try text(arguments, "command")
+        guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Failure(message: "the command is empty")
+        }
+        if let refused = await refusal(.command, "run: \(AgentText.visible(command))") {
+            return ToolOutcome(text: refused, isError: true, note: "refused")
+        }
+        let sandbox = self.sandbox
+        defer { lock.withLock { running = nil } }
+        let outcome = try await Task.detached { [weak self] in
+            try sandbox.run(command) { started in self?.lock.withLock { self?.running = started } }
+        }.value
+        var body = outcome.output
+        if body.isEmpty { body = "(no output)" }
+        let status = outcome.timedOut
+            ? "stopped after \(Int(sandbox.timeout)) s" : "exit \(outcome.status)"
+        return ToolOutcome(
+            text: Self.clipped(body) + "\n[\(status)]", isError: outcome.status != 0 || outcome.timedOut,
+            note: status)
+    }
+
+    // MARK: - Helpers
+
+    /// A path the edit tools may write: inside the folder, not a credential, and not in
+    /// `.git` - a hook or a `core.fsmonitor` line there is run by the next `git status`,
+    /// which would make approving an edit the same as approving a command.
+    private func writable(_ path: String) throws -> URL {
+        let url = try workspace.resolve(path)
+        let inside = workspace.display(url).lowercased()
+        if inside == ".git" || inside.hasPrefix(".git/") || inside.contains("/.git/") || inside.hasSuffix("/.git") {
+            throw Failure(message: "\(workspace.display(url)) is inside .git; the file tools do not write there")
+        }
+        return url
+    }
+
+    static let largestTextFile = 10_000_000
+
+    static func size(of url: URL) -> Int {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? .max
+    }
+
+    /// A text file's content, its size checked before anything is read.
+    private func content(of url: URL) throws -> String {
+        let name = workspace.display(url)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw Failure(message: "\(name) does not exist") }
+        // A pipe a command left in the folder would hold the read until something writes to it.
+        let regular = try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile
+        guard regular == true else { throw Failure(message: "\(name) is not a regular file") }
+        guard Self.size(of: url) <= Self.largestTextFile else {
+            throw Failure(message: "\(name) is larger than \(Self.largestTextFile / 1_000_000) MB")
+        }
+        guard let data = FileManager.default.contents(atPath: url.path), !data.prefix(8192).contains(0),
+            let content = String(data: data, encoding: .utf8)
+        else { throw Failure(message: "\(name) is not a UTF-8 text file") }
+        return content
+    }
+
+    /// A long result keeps its start and its end: a failing build says what failed last.
+    static func clipped(_ text: String) -> String {
+        guard text.count > resultLimit else { return text }
+        let half = resultLimit / 2
+        return text.prefix(half) + "\n[... \(text.count - resultLimit) characters cut ...]\n" + text.suffix(half)
+    }
+
+    static func change(old: String, new: String) -> String {
+        // All of it: a preview cut at some line is where a change would hide.
+        func block(_ text: String, _ sign: String) -> String {
+            text.split(separator: "\n", omittingEmptySubsequences: false)
+                .map { "\(sign) \(AgentText.visible(String($0)))" }.joined(separator: "\n")
+        }
+        return block(old, "-") + "\n" + block(new, "+")
+    }
+
+    private static let skipped: Set<String> = [
+        ".git", "node_modules", ".build", "build", "DerivedData", ".venv", "venv", "__pycache__", ".swiftpm",
+        "dist", "target",
+    ]
+
+    private func files() -> [URL] {
+        guard let walker = FileManager.default.enumerator(
+            at: workspace.root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+            options: [.skipsPackageDescendants])
+        else { return [] }
+        var result: [URL] = []
+        for case let url as URL in walker {
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+            if values?.isDirectory == true {
+                if Self.skipped.contains(url.lastPathComponent) { walker.skipDescendants() }
+                continue
+            }
+            let real = url.resolvingSymlinksInPath()
+            if values?.isRegularFile == true, workspace.contains(real), Workspace.secret(real) == nil {
+                result.append(url)
+            }
+            if result.count >= 20_000 { break }
+        }
+        return result
+    }
+
+    /// `**` crosses folders, `*` and `?` stay inside one name. A pattern without a slash
+    /// matches the file name anywhere.
+    static func glob(_ pattern: String) throws -> NSRegularExpression {
+        var expression = ""
+        var index = pattern.startIndex
+        while index < pattern.endIndex {
+            let character = pattern[index]
+            if character == "*" {
+                let next = pattern.index(after: index)
+                if next < pattern.endIndex, pattern[next] == "*" {
+                    index = pattern.index(after: next)
+                    if index < pattern.endIndex, pattern[index] == "/" {
+                        expression += "(?:.*/)?"
+                        index = pattern.index(after: index)
+                    } else {
+                        expression += ".*"
+                    }
+                    continue
+                }
+                expression += "[^/]*"
+            } else if character == "?" {
+                expression += "[^/]"
+            } else {
+                expression += NSRegularExpression.escapedPattern(for: String(character))
+            }
+            index = pattern.index(after: index)
+        }
+        let anchored = pattern.contains("/") ? "^\(expression)$" : "(?:^|/)\(expression)$"
+        do {
+            return try NSRegularExpression(pattern: anchored)
+        } catch {
+            throw Failure(message: "\(pattern) is not a valid glob")
+        }
+    }
+
+    static func matches(_ expression: NSRegularExpression, _ name: String) -> Bool {
+        expression.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+    }
+}
+
+/// Model text on its way to the terminal.
+public enum AgentText {
+    /// `text` with every control character but newline and tab spelled out. A command or a
+    /// file line comes from the model, and an escape sequence in it could erase what the
+    /// user is asked to approve and draw something else in its place.
+    public static func visible(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            let control = value < 0x20 || (0x7F ... 0x9F).contains(value) || value == 0x2028 || value == 0x2029
+                || (0x202A ... 0x202E).contains(value) || (0x2066 ... 0x2069).contains(value)
+            if control, scalar != "\n", scalar != "\t" {
+                result += "\\u{" + String(value, radix: 16, uppercase: true) + "}"
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+}

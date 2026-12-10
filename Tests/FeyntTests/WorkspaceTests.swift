@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import FeyntAgent
 @testable import Feynt
 
 /// A throwaway folder with a file, a subfolder and a link pointing out of it.

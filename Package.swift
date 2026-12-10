@@ -25,6 +25,7 @@ let package = Package(
             dependencies: [
                 "FeyntStream",
                 "FeyntInference",
+                "FeyntAgent",
                 .product(name: "DFlashKit", package: "dflash-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
@@ -45,6 +46,12 @@ let package = Package(
         // The low-memory runtime: Qwen3.5-MoE in Metal, routed experts streamed from SSD.
         // No MLX here on purpose - see Sources/FeyntStream/README.md.
         .target(name: "FeyntStream", path: "Sources/FeyntStream", exclude: ["Vendor/TurboFieldfare/LICENSE"]),
+        // The terminal agent: its tools, sandbox and loop, and the folder boundary the app's
+        // read-only tools share. Foundation only, so the `feynt` command links no MLX.
+        .target(name: "FeyntAgent"),
+        // Installed as `feynt`. Named apart from the app because `Feynt` and `feynt` are one
+        // file on a case-insensitive volume.
+        .executableTarget(name: "feynt-cli", dependencies: ["FeyntAgent"]),
     ]
 )
 
@@ -59,7 +66,7 @@ let package = Package(
 if ProcessInfo.processInfo.environment["FEYNT_TESTS"] == "1" {
     package.targets.append(
         .testTarget(
-            name: "FeyntTests", dependencies: ["Feynt", "FeyntStream"], path: "Tests/FeyntTests",
+            name: "FeyntTests", dependencies: ["Feynt", "FeyntStream", "FeyntAgent"], path: "Tests/FeyntTests",
             // Schema fixtures of the structured-output tests vendored from mac-mlx.
             resources: [.copy("MacMLXConstraint/Fixtures")]))
 }

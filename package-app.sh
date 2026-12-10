@@ -39,6 +39,16 @@ xcodebuild -scheme Feynt -configuration "$XCCONFIG" \
         grep -E "error:" "$ROOT/.build/xcodebuild.log" | head -5 >&2
         exit 1
     }
+# The terminal agent, a second product of the same package: Foundation only, seconds to build.
+xcodebuild -scheme feynt-cli -configuration "$XCCONFIG" \
+    -destination 'platform=macOS,arch=arm64' \
+    -derivedDataPath "$ROOT/.build/xcode" \
+    -skipPackagePluginValidation -skipMacroValidation \
+    build > "$ROOT/.build/xcodebuild-cli.log" 2>&1 || {
+        echo "xcodebuild of feynt-cli failed; see .build/xcodebuild-cli.log" >&2
+        grep -E "error:" "$ROOT/.build/xcodebuild-cli.log" | head -5 >&2
+        exit 1
+    }
 BIN_DIR="$ROOT/.build/xcode/Build/Products/$XCCONFIG"
 [ -d "$BIN_DIR/mlx-swift_Cmlx.bundle" ] || {
     echo "the Metal library bundle is missing from $BIN_DIR — the app would die on first use" >&2
@@ -52,6 +62,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$PKG/Info.plist" "$APP/Contents/Info.plist"
 cp "$PKG/icon.icns" "$APP/Contents/Resources/icon.icns"
 cp "$BIN_DIR/Feynt" "$APP/Contents/MacOS/Feynt"
+# The cask links this as `feynt`. It cannot be named that here: on a case-insensitive
+# volume `feynt` and `Feynt` are one file.
+cp "$BIN_DIR/feynt-cli" "$APP/Contents/MacOS/feynt-cli"
 
 # SwiftPM resource bundles (Bundle.module) are resolved next to the executable. They are
 # emitted as FLAT directories with no Info.plist, which codesign rejects with "bundle format
@@ -130,6 +143,7 @@ fi
 # The metallib is a Mach-O object, and codesign will not seal an app whose MacOS/ holds an
 # unsigned one: "code object is not signed at all. In subcomponent: .../mlx.metallib".
 sign "$APP/Contents/MacOS/mlx.metallib"
+sign "$APP/Contents/MacOS/feynt-cli"
 sign "$APP/Contents/MacOS/Feynt" --entitlements "$PKG/Feynt.entitlements"
 sign "$APP" --entitlements "$PKG/Feynt.entitlements"
 

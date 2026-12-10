@@ -1,6 +1,7 @@
 import DFlashKit
 import Foundation
 import MLX
+import FeyntAgent
 
 /// One headless turn through the real engine stack, behind `Feynt --generate <id> [prompt]`.
 ///

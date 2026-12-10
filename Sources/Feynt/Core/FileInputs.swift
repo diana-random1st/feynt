@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import FeyntAgent
 
 /// Files an agent names for the model to read, loaded by Feynt itself.
 ///

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import FeyntAgent
 
 struct ChatMessage: Identifiable, Equatable {
     let id = UUID()
