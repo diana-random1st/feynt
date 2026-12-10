@@ -268,21 +268,10 @@ private final class Session: @unchecked Sendable {
     func run(prompt: [Int], maxTokens: Int, tools: [[String: any Sendable]]?, cancel: CancelFlag,
              emit: (EngineEvent) -> Void) throws {
         guard !cancel.isSet else { throw CancellationError() }
-        var splitter = ThinkingSplitter(promptTail: tokenizer.decode(tokenIds: Array(prompt.suffix(8))))
+        var router = ReplyRouter(
+            promptTail: tokenizer.decode(tokenIds: Array(prompt.suffix(8))), format: toolFormat, tools: tools,
+            log: log)
         var detokenizer = NaiveStreamingDetokenizer(tokenizer: tokenizer)
-        let toolCalls = ToolCallProcessor(format: toolFormat, tools: tools)
-        func forward(_ outputs: [ToolCallProcessor.Output]) {
-            for output in outputs {
-                switch output {
-                case .response(let text):
-                    for event in splitter.consume(text) { emit(event) }
-                case .toolCall(let call):
-                    emit(.toolCall(ToolBridge.engineCall(from: call)))
-                case .rejectedToolCall(let rejected):
-                    log("rejected tool call: \(rejected)")
-                }
-            }
-        }
 
         var stats = GenerationStats()
         stats.promptTokens = prompt.count
@@ -310,15 +299,14 @@ private final class Session: @unchecked Sendable {
             while generated < maxTokens, !stops.contains(next), !cancel.isSet {
                 generated += 1
                 detokenizer.append(token: next)
-                if let chunk = detokenizer.next() { forward(toolCalls.processChunkOutputs(chunk)) }
+                if let chunk = detokenizer.next() { for event in router.consume(chunk) { emit(event) } }
                 guard generated < maxTokens, runtime.position < StreamingInferenceV1.maxContext else { break }
                 let token = next
                 next = try runtime.step(token: token, wantLogits: true) ?? next
                 consumed.append(token)
             }
             if cancel.isSet { throw CancellationError() }
-            forward(toolCalls.processEOSOutputs())
-            for event in splitter.finish() { emit(event) }
+            for event in router.finish() { emit(event) }
             let decodeSeconds = Date().timeIntervalSince(decodeStarted)
             stats.generatedTokens = generated
             if decodeSeconds > 0 { stats.tokensPerSecond = Double(generated) / decodeSeconds }
@@ -331,7 +319,7 @@ private final class Session: @unchecked Sendable {
             runtime.reset()
             consumed = []
             log("low-memory generation failed: \(error)")
-            for event in splitter.finish() { emit(event) }
+            for event in router.finish() { emit(event) }
             throw StreamingGenerationFailure(cause: error, stats: stats)
         }
     }

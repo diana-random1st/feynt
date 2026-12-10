@@ -6,6 +6,7 @@ typealias EngineToolCall = FeyntInference.EngineToolCall
 typealias EngineEvent = FeyntInference.EngineEvent
 typealias GenerationStats = FeyntInference.GenerationStats
 typealias ThinkingSplitter = FeyntInference.ThinkingSplitter
+typealias ReplyRouter = FeyntInference.ReplyRouter
 typealias ToolBridge = FeyntInference.ToolBridge
 
 /// Per-request knobs. A struct rather than loose parameters so the API server can honour

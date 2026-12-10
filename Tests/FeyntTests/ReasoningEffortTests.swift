@@ -40,6 +40,37 @@ import Testing
         #expect(third.reasoning == "hm" && third.text == "391")
     }
 
+    /// A call the model only weighs in its reasoning is not a call; the one after it is.
+    @Test func aToolCallInsideTheReasoningIsNotRun() {
+        var router = ReplyRouter(
+            promptTail: "<|im_start|>assistant\n<think>\n", format: .json, tools: nil, log: { _ in })
+        let considered = #"<tool_call>{"name": "delete_everything", "arguments": {}}</tool_call>"#
+        let made = #"<tool_call>{"name": "list_files", "arguments": {"path": "."}}</tool_call>"#
+        var events: [EngineEvent] = []
+        // In small pieces, as a stream brings it: tags straddle the chunks.
+        let reply = "I could call \(considered) but listing is enough.</think>\n\n\(made)"
+        var rest = Substring(reply)
+        while !rest.isEmpty {
+            events += router.consume(String(rest.prefix(5)))
+            rest = rest.dropFirst(5)
+        }
+        events += router.finish()
+        var calls: [String] = []
+        var reasoning = ""
+        var text = ""
+        for event in events {
+            switch event {
+            case .toolCall(let call): calls.append(call.name)
+            case .reasoning(let chunk): reasoning += chunk
+            case .text(let chunk): text += chunk
+            default: break
+            }
+        }
+        #expect(calls == ["list_files"])
+        #expect(reasoning.contains("delete_everything") && reasoning.hasSuffix("listing is enough."))
+        #expect(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     /// Qwen4's template raises on `enable_thinking=false` with an effort beside it.
     @Test func theEffortReachesTheTemplateOnlyWithThinkingOn() {
         var options = GenerationOptions()

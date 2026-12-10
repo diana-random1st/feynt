@@ -368,30 +368,11 @@ actor DFlashEngine: InferenceEngine {
         let promptTail = tokenizer.decode(tokenIds: Array(prompt.suffix(8)))
         return AsyncStream<EngineEvent> { continuation in
             let task = Task {
-                var splitter = ThinkingSplitter(promptTail: promptTail)
                 // Incremental decode: re-decoding the whole array per token is quadratic, and
                 // a token is often half a UTF-8 character, which a per-token `decode` mangles.
                 var detokenizer = NaiveStreamingDetokenizer(tokenizer: tokenizer)
-                let toolCalls = ToolCallProcessor(format: toolFormat, tools: tools)
-
-                /// Processor outputs as engine events, in the order the model emitted them:
-                /// response text still goes through the reasoning splitter, a parsed call is
-                /// handed over as a call, and a tool-call-shaped output that did not parse is
-                /// logged rather than leaked - as text it is protocol noise, as a call a lie.
-                func events(from outputs: [ToolCallProcessor.Output]) -> [EngineEvent] {
-                    var result: [EngineEvent] = []
-                    for output in outputs {
-                        switch output {
-                        case .response(let text):
-                            result.append(contentsOf: splitter.consume(text))
-                        case .toolCall(let call):
-                            result.append(.toolCall(ToolBridge.engineCall(from: call)))
-                        case .rejectedToolCall(let rejected):
-                            AppLog.write("rejected tool call: \(rejected)")
-                        }
-                    }
-                    return result
-                }
+                var router = ReplyRouter(
+                    promptTail: promptTail, format: toolFormat, tools: tools, log: { AppLog.write($0) })
 
                 for await event in raw {
                     switch event {
@@ -400,26 +381,19 @@ actor DFlashEngine: InferenceEngine {
                         guard !stops.contains(id) else { continue }
                         detokenizer.append(token: id)
                         if let chunk = detokenizer.next() {
-                            for item in events(from: toolCalls.processChunkOutputs(chunk)) {
-                                continuation.yield(item)
-                            }
+                            for item in router.consume(chunk) { continuation.yield(item) }
                         }
                     case .finished(let statistics):
-                        // A call framed by EOS is only complete once the stream ends, so the
-                        // processor is drained before the splitter is.
-                        for item in events(from: toolCalls.processEOSOutputs()) {
-                            continuation.yield(item)
-                        }
-                        for item in splitter.finish() { continuation.yield(item) }
+                        for item in router.finish() { continuation.yield(item) }
                         continuation.yield(.finished(statistics))
                     case .failed(let reason):
                         AppLog.write("dflash generation failed: \(reason)")
-                        for item in splitter.finish() { continuation.yield(item) }
+                        for item in router.finish() { continuation.yield(item) }
                         continuation.yield(.text("\n[generation failed: \(reason)]"))
                         continuation.yield(.finished(GenerationStats()))
                     }
                 }
-                for item in splitter.finish() { continuation.yield(item) }
+                for item in router.finish() { continuation.yield(item) }
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
