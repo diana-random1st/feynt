@@ -16,7 +16,8 @@ let usage = """
     Options:
       --auto edits|all      do not ask before edits, or before edits and commands
       --network             let shell commands reach the internet
-      --think               let the model reason before it answers
+      --think [level]       let the model reason before it answers: low, high (the
+                            default) or xhigh
       --model <id>          a model other than the one selected in Feynt
       --port <n>            the app's port (default: its setting, else 19234)
       --max-turns <n>       requests per task before giving up (default 40)
@@ -25,7 +26,8 @@ let usage = """
 
     Edits and shell commands ask first: y runs it, n refuses, a approves that kind for the
     session. Commands run in a sandbox that can write only inside this folder.
-    In a session: /clear forgets the conversation, /exit or Ctrl-D leaves.
+    In a session: /clear forgets the conversation, /think off|low|high|xhigh sets how hard
+    the model reasons, /exit or Ctrl-D leaves.
     """
 
 struct Options {
@@ -33,7 +35,7 @@ struct Options {
     var printMode = false
     var auto = AutoMode.none
     var network = false
-    var think = false
+    var think: String?
     var model: String?
     var port: Int?
     var maxTurns = 40
@@ -73,7 +75,12 @@ func parse(_ arguments: [String]) -> Options {
             }
             options.auto = mode
         case "--network": options.network = true
-        case "--think": options.think = true
+        case "--think":
+            if index + 1 < arguments.count, AgentClient.reasoningLevels.contains(arguments[index + 1]) {
+                options.think = value(argument)
+            } else {
+                options.think = "high"
+            }
         case "--timing": options.timing = true
         case "--model": options.model = value(argument)
         case "--port":
@@ -325,9 +332,9 @@ func run() async -> Int32 {
     let interrupts = Interrupts()
     interrupts.tools = tools
     let model = options.model
-    let think = options.think
+    let think = Reasoning(options.think)
     let session = AgentSession(tools: tools, maxTurns: options.maxTurns, output: screen) { messages, definitions in
-        client.complete(messages: messages, tools: definitions, model: model, thinking: think, maxTokens: 8192)
+        client.complete(messages: messages, tools: definitions, model: model, reasoning: think.level, maxTokens: 8192)
     }
 
     /// One task; the exit code it stands for.
@@ -360,7 +367,7 @@ func run() async -> Int32 {
 
     if let task = options.task { return await turn(task) }
 
-    Terminal.note("feynt \(version()) in \(workspace.root.path)  (/clear, /exit, Ctrl-C stops a reply)")
+    Terminal.note("feynt \(version()) in \(workspace.root.path)  (/clear, /think, /exit, Ctrl-C stops a reply)")
     while true {
         Terminal.error(Terminal.bold("› "))
         guard let line = readLine() else {
@@ -374,9 +381,35 @@ func run() async -> Int32 {
         case "/clear":
             session.clear()
             Terminal.note("conversation cleared")
+        case "/think":
+            Terminal.note("reasoning: \(think.level ?? "off")  (/think off|low|high|xhigh)")
+        case _ where text.hasPrefix("/think "):
+            let level = String(text.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+            if level == "off" {
+                think.level = nil
+            } else if AgentClient.reasoningLevels.contains(level) {
+                think.level = level
+            } else {
+                Terminal.note("/think takes off, low, high or xhigh")
+                continue
+            }
+            // The level is in the first lines of the prompt, so the next request prefills
+            // the conversation again.
+            Terminal.note("reasoning: \(think.level ?? "off")")
         default:
             _ = await turn(text)
         }
+    }
+}
+
+/// The reasoning level of the session, changed with /think between tasks.
+final class Reasoning: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+    init(_ level: String?) { value = level }
+    var level: String? {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
     }
 }
 

@@ -53,15 +53,20 @@ public struct AgentClient: Sendable {
         return (response as? HTTPURLResponse)?.statusCode == 200
     }
 
-    /// One streamed completion. `messages` and `tools` are OpenAI's JSON shapes.
+    /// The reasoning levels a request can ask for, least to most.
+    public static let reasoningLevels = ["low", "high", "xhigh"]
+
+    /// One streamed completion. `messages` and `tools` are OpenAI's JSON shapes;
+    /// `reasoning` is one of `reasoningLevels`, or nil to answer without reasoning.
     public func complete(
-        messages: [[String: Any]], tools: [[String: Any]], model: String?, thinking: Bool, maxTokens: Int
+        messages: [[String: Any]], tools: [[String: Any]], model: String?, reasoning: String?, maxTokens: Int
     ) -> AsyncThrowingStream<AgentEvent, Error> {
         var body: [String: Any] = [
             "messages": messages, "tools": tools, "stream": true, "temperature": 0,
             "max_tokens": maxTokens, "stream_options": ["include_usage": true],
-            "chat_template_kwargs": ["enable_thinking": thinking],
+            "chat_template_kwargs": ["enable_thinking": reasoning != nil],
         ]
+        if let reasoning { body["reasoning_effort"] = reasoning }
         if let model { body["model"] = model }
         var request = URLRequest(url: base.appendingPathComponent("v1/chat/completions"))
         request.httpMethod = "POST"

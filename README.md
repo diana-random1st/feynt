@@ -173,8 +173,10 @@ dependencies. Requests are served strictly one at a time, because the GPU is not
 | GET | `/health` | `ok` / `loading` / `no_model` / `error` |
 | GET | `/metrics` | requests, tokens, speed, accepted tokens per round |
 
-`messages`, `tools`, `max_tokens`, `stream`, `temperature` and
-`chat_template_kwargs.enable_thinking` are honoured; unknown fields are ignored. Message
+`messages`, `tools`, `max_tokens`, `stream`, `temperature`, `reasoning_effort` and
+`chat_template_kwargs.enable_thinking` are honoured; unknown fields are ignored.
+`reasoning_effort` takes `low`, `high` or `xhigh` on Qwen4 (`medium` reads as `high`, `none`
+and `minimal` turn reasoning off); reasoning is paid for out of `max_tokens`. Message
 content may be a string or a list of typed parts, `image_url` parts included (see
 [Vision](#vision)). Reasoning arrives separately, in `reasoning_content`.
 
@@ -322,7 +324,9 @@ last of those.
 Its tools run in the `feynt` process and talk to the app over `/v1/chat/completions`, so
 the model is loaded once and the prefix cache is shared. The system prompt and six tools
 take about 1,000 tokens: on Qwen4 a fix-the-failing-test task takes about 6 s with the
-model warm. `--think`, `--model`, `--port` and `--max-turns` are in `feynt --help`.
+model warm. The agent answers without reasoning unless asked: `--think low`, `high` or
+`xhigh` at start, or `/think <level>` in a session. `--timing`, `--model`, `--port` and
+`--max-turns` are in `feynt --help`.
 
 ## Diagnosing a download
 

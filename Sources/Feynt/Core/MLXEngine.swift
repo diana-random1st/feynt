@@ -143,7 +143,7 @@ actor MLXEngine: InferenceEngine {
         // reasons first: the mask would hold the model to JSON inside its own think block.
         let userInput = UserInput(
             chat: messages, tools: options.tools,
-            additionalContext: ["enable_thinking": options.thinking && options.responseFormat == nil])
+            additionalContext: options.thinkingContext(options.thinking && options.responseFormat == nil))
         let input = try await context.processor.prepare(input: userInput)
         try options.checkContext(promptTokens: input.text.tokens.size)
         let parameters = GenerateParameters(

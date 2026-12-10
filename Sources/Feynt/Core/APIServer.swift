@@ -271,11 +271,12 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             return
         }
 
-        let options = GenerationOptions(
+        var options = GenerationOptions(
             maxTokens: request.maxTokens,
             temperature: request.temperature,
             thinking: request.thinking ?? settings.thinkingByDefault,
             tools: request.tools, responseFormat: request.responseFormat)
+        options.reasoningEffort = request.reasoningEffort
 
         let stream: AsyncStream<EngineEvent>
         do {
@@ -432,6 +433,8 @@ private struct ChatRequest {
     /// `stream_options.include_usage`: a streamed reply then ends with a usage chunk.
     let includeUsage: Bool
     let thinking: Bool?
+    /// `low`, `high` or `xhigh`; nil when the request named none or turned reasoning off.
+    let reasoningEffort: String?
     let model: String?
     let tools: [[String: any Sendable]]?
     /// Set when an image part could not be read, so the request is refused with the reason
@@ -498,7 +501,19 @@ private struct ChatRequest {
         includeUsage = (root["stream_options"] as? [String: Any])?["include_usage"] as? Bool ?? false
         model = root["model"] as? String
         let kwargs = root["chat_template_kwargs"] as? [String: Any]
-        thinking = kwargs?["enable_thinking"] as? Bool
+        // OpenAI's `reasoning_effort`, or the template's own name for it. An effort turns
+        // reasoning on unless the request also says `enable_thinking: false`; `none` and
+        // `minimal` turn it off.
+        let effort = GenerationOptions.effort(
+            root["reasoning_effort"] as? String ?? kwargs?["reasoning_effort"] as? String)
+        let asked = kwargs?["enable_thinking"] as? Bool
+        if effort == "off" {
+            thinking = false
+            reasoningEffort = nil
+        } else {
+            thinking = asked ?? (effort != nil ? true : nil)
+            reasoningEffort = effort
+        }
         // Passed to the chat template as sent. Rewriting the schema here would mean this app
         // deciding how each model wants tools described, which is the template's job.
         if let raw = root["response_format"],

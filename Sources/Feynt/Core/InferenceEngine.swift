@@ -17,6 +17,30 @@ struct GenerationOptions: Sendable {
     /// speculation was never engaged and the menu bar still claimed it was.
     var temperature: Float = 0
     var thinking: Bool = false
+    /// How hard to reason when `thinking` is on: `low`, `high` or `xhigh`, as Qwen4's chat
+    /// template names them. Nil leaves the template's own default.
+    var reasoningEffort: String? = nil
+
+    /// What the chat template reads. The effort goes in only with thinking on: Qwen4's
+    /// template refuses `enable_thinking=false` together with an effort, and a template
+    /// that knows no effort ignores the extra name.
+    func thinkingContext(_ thinking: Bool) -> [String: any Sendable] {
+        guard thinking else { return ["enable_thinking": false] }
+        guard let reasoningEffort else { return ["enable_thinking": true] }
+        return ["enable_thinking": true, "reasoning_effort": reasoningEffort]
+    }
+
+    /// OpenAI's `reasoning_effort` in this app's terms: nil for a value it does not know,
+    /// `off` for the ones that mean no reasoning.
+    static func effort(_ value: String?) -> String? {
+        switch value?.lowercased() {
+        case "none", "off", "minimal": return "off"
+        case "low": return "low"
+        case "medium", "high": return "high"
+        case "xhigh", "max": return "xhigh"
+        default: return nil
+        }
+    }
     /// OpenAI-shaped tool definitions, passed straight to the chat template. The model has
     /// to be told what exists before it can ask for it, and every model spells that
     /// differently — the template owns the spelling, not this app.

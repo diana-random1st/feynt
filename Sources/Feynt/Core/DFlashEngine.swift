@@ -337,7 +337,7 @@ actor DFlashEngine: InferenceEngine {
         // on the model can spend the whole budget reasoning and return an empty answer.
         let userInput = UserInput(
             chat: messages, tools: options.tools,
-            additionalContext: ["enable_thinking": options.thinking])
+            additionalContext: options.thinkingContext(options.thinking))
         let input = try await context.processor.prepare(input: userInput)
         let prompt = input.text.tokens.asArray(Int.self)
         try options.checkContext(promptTokens: prompt.count)
