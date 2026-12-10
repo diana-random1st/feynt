@@ -117,7 +117,11 @@ func version() -> String {
 let appIdentifier = "com.random1st.feynt"
 
 func storedPort() -> Int? {
-    UserDefaults(suiteName: appIdentifier)?.object(forKey: "port") as? Int
+    // Installed, the binary is inside Feynt.app and the app's settings are its own: a suite
+    // named after its own bundle reads nothing and makes Foundation log a complaint each run.
+    let defaults =
+        Bundle.main.bundleIdentifier == appIdentifier ? UserDefaults.standard : UserDefaults(suiteName: appIdentifier)
+    return defaults?.object(forKey: "port") as? Int
 }
 
 /// Feynt answers, started here if it was not running.
