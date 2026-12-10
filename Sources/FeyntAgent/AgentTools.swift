@@ -131,7 +131,7 @@ public final class AgentTools: @unchecked Sendable {
             default: throw Failure(message: "there is no tool named \(name)")
             }
         } catch {
-            let message = error.localizedDescription
+            let message = Self.clipped(error.localizedDescription)
             return ToolOutcome(text: "Error: \(message)", isError: true, note: message)
         }
     }
@@ -238,7 +238,8 @@ public final class AgentTools: @unchecked Sendable {
                     message: count == 0
                         ? "old_text does not occur in \(name); read the file and copy the text exactly"
                         : "old_text occurs \(count) times in \(name), on lines "
-                            + Self.lines(of: old, in: content).map(String.init).joined(separator: ", ")
+                            + Self.lines(of: old, in: content).prefix(10).map(String.init).joined(separator: ", ")
+                            + (count > 10 ? " and \(count - 10) more" : "")
                             + "; include the line before or after the one you mean")
             }
             return content.replacingOccurrences(of: old, with: new)
@@ -339,11 +340,11 @@ public final class AgentTools: @unchecked Sendable {
         var line = 1
         var from = content.startIndex
         while let range = content.range(of: text, range: from ..< content.endIndex) {
-            line += content[from ..< range.lowerBound].reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+            line += content[from ..< range.lowerBound].reduce(0) { $1.isNewline ? $0 + 1 : $0 }
             found.append(line)
             from = range.lowerBound
             // Past this occurrence, counting the line breaks inside it.
-            line += content[from ..< range.upperBound].reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+            line += content[from ..< range.upperBound].reduce(0) { $1.isNewline ? $0 + 1 : $0 }
             from = range.upperBound
         }
         return found

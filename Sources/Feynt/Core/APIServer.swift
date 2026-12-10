@@ -382,7 +382,8 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             // tool call is held back until it is whole, so its first byte says nothing.
             "timings": [
                 "prompt_ms": stats.promptTokensPerSecond > 0
-                    ? Double(stats.promptTokens - stats.cachedPromptTokens) / stats.promptTokensPerSecond * 1000 : 0,
+                    ? Double(max(0, stats.promptTokens - stats.cachedPromptTokens))
+                        / stats.promptTokensPerSecond * 1000 : 0,
                 "predicted_per_second": stats.tokensPerSecond,
             ],
         ]

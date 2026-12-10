@@ -235,6 +235,11 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(twice.isError && twice.text.contains("occurs 2 times"))
         #expect(twice.text.contains("on lines 1, 2"))
         #expect(AgentTools.lines(of: "a\nb", in: "a\nb\nc\na\nb\n") == [1, 4])
+        #expect(AgentTools.lines(of: "x", in: "a\r\nx\r\nb\r\nx\r\n") == [2, 4])
+        // A file of nothing but the text names the first lines, not every one of them.
+        try write("many.txt", String(repeating: "x\n", count: 5000))
+        let many = await tools.run("edit_file", argumentsJSON: json(["path": "many.txt", "old_text": "x", "new_text": "y"]))
+        #expect(many.text.contains("on lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 4990 more"))
         #expect(none.isError && none.text.contains("does not occur"))
         #expect(read("twice.txt") == "x = 1\nx = 1\n")
         #expect(read("none.txt") == "y = 2\n")

@@ -205,6 +205,8 @@ final class Screen: AgentOutput, @unchecked Sendable {
         lock.withLock {
             requests += 1
             last = usage
+            // The next request starts now unless a tool call comes first.
+            defer { mark = Date() }
             guard timing else { return }
             breakLine()
             Terminal.note(

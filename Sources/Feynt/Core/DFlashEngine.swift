@@ -573,8 +573,11 @@ actor DFlashEngine: InferenceEngine {
         if decodeSeconds > 0 {
             stats.tokensPerSecond = Double(statistics.tokens) / decodeSeconds
         }
+        // Over the tokens that were prefilled, as the plain path counts it: the cached ones
+        // took no time, and a client turns this rate back into the prefill's duration.
         if statistics.prefillSeconds > 0 {
-            stats.promptTokensPerSecond = Double(promptTokens) / statistics.prefillSeconds
+            stats.promptTokensPerSecond =
+                Double(promptTokens - statistics.reusedPromptTokens) / statistics.prefillSeconds
         }
         stats.acceptedPerStep = statistics.meanAcceptedPerRound
         stats.cachedPromptTokens = statistics.reusedPromptTokens
