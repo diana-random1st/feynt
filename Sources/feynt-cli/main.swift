@@ -106,7 +106,10 @@ func parse(_ arguments: [String]) -> Options {
 
 /// The app's version: the binary lives in Feynt.app/Contents/MacOS, behind Homebrew's link.
 func version() -> String {
-    let binary = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    // Not arguments[0]: started as `feynt` from PATH it is that bare word, which resolved
+    // against the current folder and made the installed command call itself "dev".
+    let binary = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+        .resolvingSymlinksInPath()
     let plist = binary.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
     let info = (try? Data(contentsOf: plist)).flatMap {
         try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any]
