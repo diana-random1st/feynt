@@ -517,8 +517,49 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(session.messages.count == 1)
     }
 
+    @Test func aCallRepeatedWithOneResultIsStopped() async throws {
+        try write("a.txt", "x\n")
+        let call = AgentToolCall(id: "c", name: "read_file", argumentsJSON: json(["path": "a.txt"]))
+        let model = ScriptedModel(Array(repeating: ("", [call]), count: 12))
+        let (tools, _) = tools()
+        let output = SilentOutput()
+        let session = AgentSession(tools: tools, maxTurns: 12, output: output, complete: model.complete)
+        let (_, ending) = try await session.send("loop")
+        // Three runs, then two refusals that tell the model why, then the turn ends.
+        #expect(ending == .stuck)
+        #expect(model.requests.count == 5)
+        #expect(output.notes.filter { $0.hasPrefix("not run again") }.count == 2)
+        #expect((session.messages.last?["content"] as? String)?.hasPrefix("Not run: this exact call ran 3 times") == true)
+    }
+
+    @Test func aCallWhoseResultChangesIsNotALoop() async throws {
+        try write("a.txt", "x\n")
+        let read = AgentToolCall(id: "c", name: "read_file", argumentsJSON: json(["path": "a.txt"]))
+        let other = AgentToolCall(id: "d", name: "list_files", argumentsJSON: "{}")
+        let model = ScriptedModel([("", [read]), ("", [read]), ("", [other]), ("", [read]), ("", [read]), ("done", [])])
+        let (tools, _) = tools()
+        let session = AgentSession(tools: tools, maxTurns: 12, output: SilentOutput(), complete: model.complete)
+        let (answer, ending) = try await session.send("poll")
+        #expect(answer == "done" && ending == .answered)
+    }
+
+    @Test func aNetworkCommandInAClosedSandboxSaysWhy() async throws {
+        #expect(AgentTools.wantsNetwork("curl -sL https://example.com | head -5"))
+        #expect(AgentTools.wantsNetwork("cd x && git fetch origin"))
+        #expect(AgentTools.wantsNetwork("pip install requests"))
+        #expect(!AgentTools.wantsNetwork("python3 -m pytest -q"))
+        #expect(!AgentTools.wantsNetwork("git status --short && ls hosts"))
+        let (tools, _) = tools([.yes, .yes])
+        let closed = await tools.run("bash", argumentsJSON: json(["command": "curl -s --max-time 3 https://example.com; echo EXIT: $?"]))
+        #expect(closed.text.contains("no network access") && closed.note.hasSuffix("no network"))
+        tools.network = true
+        #expect(tools.network)
+        let open = await tools.run("bash", argumentsJSON: json(["command": "echo https://example.com"]))
+        #expect(!open.text.contains("no network access"))
+    }
+
     @Test func theSystemPromptIsSmall() {
-        let prompt = AgentSession.systemPrompt(folder: "/Users/someone/project", network: false)
+        let prompt = AgentSession.systemPrompt(folder: "/Users/someone/project")
         let definitions = try! JSONSerialization.data(withJSONObject: AgentTools.definitions)
         // About four characters a token: well under the 4000-token budget of the first request.
         #expect(prompt.count + definitions.count < 6000)

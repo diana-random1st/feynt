@@ -1,0 +1,7 @@
+// macOS's libedit through its readline interface, for the `feynt` prompt: line editing and
+// the history on the arrow keys, which Swift's readLine() does not have.
+module CEdit [system] {
+    header "shim.h"
+    link "edit"
+    export *
+}

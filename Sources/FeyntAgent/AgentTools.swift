@@ -35,7 +35,9 @@ public struct ToolOutcome: Sendable, Equatable {
 /// freely, edits and commands after approval, commands inside the sandbox.
 public final class AgentTools: @unchecked Sendable {
     public let workspace: Workspace
-    let sandbox: Sandbox
+    /// Replaced when the user opens or closes the network mid-session.
+    private var currentSandbox: Sandbox
+    var sandbox: Sandbox { lock.withLock { currentSandbox } }
     let auto: AutoMode
     let approver: any AgentApprover
 
@@ -49,10 +51,39 @@ public final class AgentTools: @unchecked Sendable {
 
     public init(workspace: Workspace, sandbox: Sandbox, auto: AutoMode, approver: any AgentApprover) {
         self.workspace = workspace
-        self.sandbox = sandbox
+        currentSandbox = sandbox
         self.auto = auto
         self.approver = approver
     }
+
+    /// Whether shell commands reach the network. From the next command on.
+    public var network: Bool {
+        get { sandbox.network }
+        set {
+            lock.withLock {
+                var next = Sandbox(workspace: workspace, network: newValue)
+                next.timeout = currentSandbox.timeout
+                currentSandbox = next
+            }
+        }
+    }
+
+    /// Commands that are about the network. `curl -s` fails without a word and a pipe hides
+    /// its exit status, so the model is told why instead of being left to guess: untold, it
+    /// probed one host after another and then repeated one command until the turn limit.
+    static func wantsNetwork(_ command: String) -> Bool {
+        let pattern =
+            #"(^|[\s;&|(])(curl|wget|ssh|scp|sftp|rsync|nslookup|dig|host|ping|nc|telnet|ftp|brew|gh)(\s|$)"#
+            + #"|https?://"#
+            + #"|\bgit\s+(clone|fetch|pull|push|ls-remote|submodule)\b"#
+            + #"|\b(pip3?|npm|pnpm|yarn|bun|uv|cargo|gem|go|swift package)\s+(install|add|get|update|sync|fetch|publish|resolve)\b"#
+        return command.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    static let noNetworkNote =
+        "[This sandbox has no network access, so the command could not reach the network. "
+        + "Do not retry it or probe other hosts: tell the user that /network on in a session, "
+        + "or starting feynt with --network, opens it.]"
 
     /// Stops the command that is running, if one is. For Ctrl-C.
     public func interrupt() {
@@ -293,9 +324,11 @@ public final class AgentTools: @unchecked Sendable {
         if body.isEmpty { body = "(no output)" }
         let status = outcome.timedOut
             ? "stopped after \(Int(sandbox.timeout)) s" : "exit \(outcome.status)"
+        let closed = !sandbox.network && Self.wantsNetwork(command)
         return ToolOutcome(
-            text: Self.clipped(body) + "\n[\(status)]", isError: outcome.status != 0 || outcome.timedOut,
-            note: status)
+            text: Self.clipped(body) + "\n[\(status)]" + (closed ? "\n" + Self.noNetworkNote : ""),
+            isError: outcome.status != 0 || outcome.timedOut,
+            note: closed ? status + ", no network" : status)
     }
 
     // MARK: - Helpers

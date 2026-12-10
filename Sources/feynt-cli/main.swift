@@ -1,4 +1,5 @@
 import AppKit
+import CEdit
 import FeyntAgent
 import Foundation
 
@@ -27,7 +28,8 @@ let usage = """
     Edits and shell commands ask first: y runs it, n refuses, a approves that kind for the
     session. Commands run in a sandbox that can write only inside this folder.
     In a session: /clear forgets the conversation, /think off|low|high|xhigh sets how hard
-    the model reasons, /exit or Ctrl-D leaves.
+    the model reasons, /network on|off opens or closes the internet for shell commands,
+    /exit or Ctrl-D leaves. The arrow keys edit the line and recall earlier ones.
     """
 
 struct Options {
@@ -378,6 +380,8 @@ func run() async -> Int32 {
                 result.code = ending == .answered ? 0 : 2
                 if ending == .turnLimit {
                     Terminal.note("\nstopped: \(options.maxTurns) requests without a final answer")
+                } else if ending == .stuck {
+                    Terminal.note("\nstopped: the model kept repeating one call whose result did not change")
                 }
             } catch is CancellationError {
                 Terminal.note("\ninterrupted")
@@ -397,10 +401,11 @@ func run() async -> Int32 {
 
     if let task = options.task { return await turn(task) }
 
-    Terminal.note("feynt \(version()) in \(workspace.root.path)  (/clear, /think, /exit, Ctrl-C stops a reply)")
+    Terminal.note(
+        "feynt \(version()) in \(workspace.root.path)  (/clear, /think, /network, /exit, Ctrl-C stops a reply)")
+    let prompt = Prompt()
     while true {
-        Terminal.error(Terminal.bold("› "))
-        guard let line = readLine() else {
+        guard let line = prompt.read() else {
             Terminal.error("\n")
             return 0
         }
@@ -411,6 +416,15 @@ func run() async -> Int32 {
         case "/clear":
             session.clear()
             Terminal.note("conversation cleared")
+        case "/network":
+            Terminal.note("network: \(tools.network ? "on" : "off")  (/network on|off)")
+        case "/network on", "/network off":
+            // Asked for by the user in their own words, so it needs no second question.
+            tools.network = text.hasSuffix("on")
+            Terminal.note(
+                tools.network
+                    ? "network: on - shell commands reach the internet until /network off"
+                    : "network: off")
         case "/think":
             Terminal.note("reasoning: \(think.level ?? "off")  (/think off|low|high|xhigh)")
         case _ where text.hasPrefix("/think "):
@@ -429,6 +443,39 @@ func run() async -> Int32 {
         default:
             _ = await turn(text)
         }
+    }
+}
+
+/// The session's input line. On a terminal it is read through libedit, so the arrow keys
+/// move in the line and through the lines typed before; readLine() showed them as `^[[A`.
+struct Prompt {
+    private let interactive = isatty(STDIN_FILENO) == 1
+
+    init() {
+        guard interactive else { return }
+        setlocale(LC_ALL, "")
+        // The prompt goes where the rest of the session's chrome goes, and Ctrl-C stays
+        // with the session's own handler.
+        rl_outstream = stderr
+        // The SDK's header does not declare it, the library has it.
+        if let catching = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "rl_catch_signals") {
+            catching.assumingMemoryBound(to: Int32.self).pointee = 0
+        }
+    }
+
+    func read() -> String? {
+        guard interactive else {
+            Terminal.error(Terminal.bold("› "))
+            return readLine()
+        }
+        // Plain: libedit sends a prompt's colour codes ahead of its text, so a bold prompt
+        // came out as bold nothing followed by the mark.
+        let text = "› "
+        guard let raw = readline(text) else { return nil }
+        defer { free(raw) }
+        let line = String(cString: raw)
+        if !line.trimmingCharacters(in: .whitespaces).isEmpty { add_history(raw) }
+        return line
     }
 }
 

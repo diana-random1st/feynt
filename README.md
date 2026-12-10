@@ -302,8 +302,10 @@ Without a terminal to ask and without `--auto`, nothing is changed.
 
 Every shell command runs under `sandbox-exec`, approved or not: it can write only inside
 the folder and the temporary directories, cannot read `~/.ssh`, `~/.aws` and the other
-credential directories, and has no network unless `--network` is given - and then the
-internet only, not the sockets of tmux, Docker or the ssh agent. It cannot start a launchd
+credential directories, and has no network until you open it - `--network` at start or
+`/network on` in a session - and then the internet only, not the sockets of tmux, Docker
+or the ssh agent. It is closed by default so that a model talked into reading something
+has nowhere to send it; a command that needed it is told so, and tells you. It cannot start a launchd
 job, open an application, send an Apple event, change a preference, attach a debugger to
 another process or write the clipboard, it has no terminal to type into, and a job it
 leaves in the background is killed when the command ends. It cannot move the folder. File tools refuse paths outside the folder, credential files such
@@ -326,7 +328,9 @@ the model is loaded once and the prefix cache is shared. The system prompt and s
 take about 1,000 tokens: on Qwen4 a fix-the-failing-test task takes about 6 s with the
 model warm. The agent answers without reasoning unless asked: `--think low`, `high` or
 `xhigh` at start, or `/think <level>` in a session. `--timing`, `--model`, `--port` and
-`--max-turns` are in `feynt --help`.
+`--max-turns` are in `feynt --help`. The prompt edits like a shell's: the arrow keys move
+in the line and recall earlier ones. A model that keeps asking for the same call with the
+same result is told so after three runs and stopped after two more tries.
 
 ## Diagnosing a download
 

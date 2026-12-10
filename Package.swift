@@ -51,7 +51,9 @@ let package = Package(
         .target(name: "FeyntAgent"),
         // Installed as `feynt`. Named apart from the app because `Feynt` and `feynt` are one
         // file on a case-insensitive volume.
-        .executableTarget(name: "feynt-cli", dependencies: ["FeyntAgent"]),
+        .executableTarget(name: "feynt-cli", dependencies: ["FeyntAgent", "CEdit"]),
+        // The system's libedit, for line editing and history at the `feynt` prompt.
+        .systemLibrary(name: "CEdit", path: "Sources/CEdit"),
     ]
 )
 
