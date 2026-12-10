@@ -20,6 +20,7 @@ let usage = """
       --model <id>          a model other than the one selected in Feynt
       --port <n>            the app's port (default: its setting, else 19234)
       --max-turns <n>       requests per task before giving up (default 40)
+      --timing              print what each request and tool call took
       --version, --help
 
     Edits and shell commands ask first: y runs it, n refuses, a approves that kind for the
@@ -36,6 +37,7 @@ struct Options {
     var model: String?
     var port: Int?
     var maxTurns = 40
+    var timing = false
 }
 
 func fail(_ message: String) -> Never {
@@ -72,6 +74,7 @@ func parse(_ arguments: [String]) -> Options {
             options.auto = mode
         case "--network": options.network = true
         case "--think": options.think = true
+        case "--timing": options.timing = true
         case "--model": options.model = value(argument)
         case "--port":
             guard let port = Int(value(argument)), (1 ... 65535).contains(port) else { fail("--port takes a port number") }
@@ -138,11 +141,19 @@ enum Terminal {
 final class Screen: AgentOutput, @unchecked Sendable {
     private let lock = NSLock()
     private let answerOnStdout: Bool
+    private let timing: Bool
+    /// When the request or the tool call in flight began.
+    private var mark = Date()
     private var midLine = false
     private(set) var requests = 0
     private(set) var last = AgentUsage()
 
-    init(answerOnStdout: Bool) { self.answerOnStdout = answerOnStdout }
+    init(answerOnStdout: Bool, timing: Bool) {
+        self.answerOnStdout = answerOnStdout
+        self.timing = timing
+    }
+
+    func beginTurn() { lock.withLock { mark = Date() } }
 
     private func breakLine() {
         if midLine {
@@ -176,13 +187,17 @@ final class Screen: AgentOutput, @unchecked Sendable {
             breakLine()
             Terminal.error(
                 Terminal.bold("● \(AgentText.visible(call.name))") + " " + AgentText.visible(Self.argument(of: call)) + "\n")
+            mark = Date()
         }
     }
 
     func toolFinished(_ call: AgentToolCall, _ outcome: ToolOutcome) {
         lock.withLock {
             let note = outcome.note.split(separator: "\n").first.map(String.init) ?? ""
-            Terminal.error(Terminal.dim("  └ \(AgentText.visible(String(note.prefix(200))))") + "\n")
+            // A call that asked first includes the wait for the answer.
+            let took = timing ? String(format: " (%.0f ms)", Date().timeIntervalSince(mark) * 1000) : ""
+            Terminal.error(Terminal.dim("  └ \(AgentText.visible(String(note.prefix(200))))\(took)") + "\n")
+            mark = Date()
         }
     }
 
@@ -190,6 +205,14 @@ final class Screen: AgentOutput, @unchecked Sendable {
         lock.withLock {
             requests += 1
             last = usage
+            guard timing else { return }
+            breakLine()
+            Terminal.note(
+                String(
+                    format: "  request %d: %.1f s; prompt %d, %d new in %.0f ms; %d out at %.0f tok/s",
+                    requests, Date().timeIntervalSince(mark), usage.promptTokens,
+                    usage.promptTokens - usage.cachedTokens, usage.prefillMilliseconds,
+                    usage.completionTokens, usage.tokensPerSecond))
         }
     }
 
@@ -293,7 +316,7 @@ func run() async -> Int32 {
     let client = AgentClient(port: options.port ?? storedPort() ?? 19234)
     await connect(client)
 
-    let screen = Screen(answerOnStdout: options.printMode)
+    let screen = Screen(answerOnStdout: options.printMode, timing: options.timing)
     let tools = AgentTools(
         workspace: workspace, sandbox: Sandbox(workspace: workspace, network: options.network),
         auto: options.auto, approver: TerminalApprover(canAsk: !options.printMode && Terminal.interactive))
@@ -308,6 +331,7 @@ func run() async -> Int32 {
     /// One task; the exit code it stands for.
     func turn(_ text: String) async -> Int32 {
         let started = Date()
+        screen.beginTurn()
         let result = TurnResult()
         let task = Task {
             do {

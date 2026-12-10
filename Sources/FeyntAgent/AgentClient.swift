@@ -13,6 +13,9 @@ public struct AgentUsage: Sendable, Equatable {
     public var promptTokens = 0
     public var cachedTokens = 0
     public var completionTokens = 0
+    /// What the server measured: the prefill of the uncached part, and the decode rate.
+    public var prefillMilliseconds = 0.0
+    public var tokensPerSecond = 0.0
 
     public init() {}
 }
@@ -133,6 +136,9 @@ public struct AgentClient: Sendable {
                 usage.completionTokens = reported["completion_tokens"] as? Int ?? 0
                 usage.cachedTokens =
                     (reported["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
+                let timings = reported["timings"] as? [String: Any]
+                usage.prefillMilliseconds = (timings?["prompt_ms"] as? NSNumber)?.doubleValue ?? 0
+                usage.tokensPerSecond = (timings?["predicted_per_second"] as? NSNumber)?.doubleValue ?? 0
             }
             guard let delta = (chunk["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any]
             else { return [] }

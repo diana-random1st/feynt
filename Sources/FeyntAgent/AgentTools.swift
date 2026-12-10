@@ -237,7 +237,9 @@ public final class AgentTools: @unchecked Sendable {
                 throw Failure(
                     message: count == 0
                         ? "old_text does not occur in \(name); read the file and copy the text exactly"
-                        : "old_text occurs \(count) times in \(name); include more surrounding lines")
+                        : "old_text occurs \(count) times in \(name), on lines "
+                            + Self.lines(of: old, in: content).map(String.init).joined(separator: ", ")
+                            + "; include the line before or after the one you mean")
             }
             return content.replacingOccurrences(of: old, with: new)
         }
@@ -329,6 +331,22 @@ public final class AgentTools: @unchecked Sendable {
             let content = String(data: data, encoding: .utf8)
         else { throw Failure(message: "\(name) is not a UTF-8 text file") }
         return content
+    }
+
+    /// The line each occurrence of `text` starts on.
+    static func lines(of text: String, in content: String) -> [Int] {
+        var found: [Int] = []
+        var line = 1
+        var from = content.startIndex
+        while let range = content.range(of: text, range: from ..< content.endIndex) {
+            line += content[from ..< range.lowerBound].reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+            found.append(line)
+            from = range.lowerBound
+            // Past this occurrence, counting the line breaks inside it.
+            line += content[from ..< range.upperBound].reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+            from = range.upperBound
+        }
+        return found
     }
 
     /// A long result keeps its start and its end: a failing build says what failed last.

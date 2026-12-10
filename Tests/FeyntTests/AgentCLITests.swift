@@ -233,6 +233,8 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         let twice = await tools.run("edit_file", argumentsJSON: json(["path": "twice.txt", "old_text": "x = 1", "new_text": "x = 3"]))
         let none = await tools.run("edit_file", argumentsJSON: json(["path": "none.txt", "old_text": "x = 1", "new_text": "x = 3"]))
         #expect(twice.isError && twice.text.contains("occurs 2 times"))
+        #expect(twice.text.contains("on lines 1, 2"))
+        #expect(AgentTools.lines(of: "a\nb", in: "a\nb\nc\na\nb\n") == [1, 4])
         #expect(none.isError && none.text.contains("does not occur"))
         #expect(read("twice.txt") == "x = 1\nx = 1\n")
         #expect(read("none.txt") == "y = 2\n")

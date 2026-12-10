@@ -378,6 +378,13 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             // agent re-sends its whole conversation every step, so this is the number that
             // says whether that is free.
             "prompt_tokens_details": ["cached_tokens": stats.cachedPromptTokens],
+            // llama.cpp's field. A client cannot time the prefill itself: a reply that is a
+            // tool call is held back until it is whole, so its first byte says nothing.
+            "timings": [
+                "prompt_ms": stats.promptTokensPerSecond > 0
+                    ? Double(stats.promptTokens - stats.cachedPromptTokens) / stats.promptTokensPerSecond * 1000 : 0,
+                "predicted_per_second": stats.tokensPerSecond,
+            ],
         ]
     }
 

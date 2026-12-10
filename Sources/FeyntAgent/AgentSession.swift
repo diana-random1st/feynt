@@ -49,13 +49,17 @@ public final class AgentSession {
 
         How to work:
         - Look before you change: find the code with grep and list_files, and read a file \
-        before you edit it.
+        before you edit it. Ask for several files or searches in one reply when you already \
+        know you need them.
         - Make the smallest change that does the task. Use edit_file for a change inside a \
         file; old_text must be copied exactly from the file and be unique in it.
         - After changing code, run the project's tests or build with bash when it has them, \
         and fix what you broke.
         - File paths are relative to the folder. Files outside it and credential files \
         cannot be read or written.
+        - bash is zsh on macOS and starts in the folder, so no cd is needed. Python is \
+        python3. A command's output and exit status are the proof it worked: do not run \
+        another command only to confirm it.
         - bash runs in a sandbox: it can write only inside the folder and temporary \
         directories, cannot write .git/config or git hooks, and \(network ? "has network access" : "has no network access"). \
         A background job does not outlive its command.
