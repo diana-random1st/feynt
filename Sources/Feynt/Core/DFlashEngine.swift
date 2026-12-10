@@ -26,6 +26,10 @@ actor DFlashEngine: InferenceEngine {
     /// the requests that carry an image. `nil` when the checkpoint has no vision tower.
     /// Speculation is a text-model path, so an image request decodes plainly.
     private var vision: MLXEngine?
+    /// Where the vision half is loaded from, on the first request that carries an image:
+    /// it costs 0.9 s and 0.89 GB on Qwen4, and most sessions never send one. Nil once
+    /// tried, so a tower that failed to load is not retried on every image.
+    private var visionDirectory: URL?
     /// EOS ids for the loaded target, resolved once at load time.
     private var stopTokens: Set<Int> = []
 
@@ -112,7 +116,7 @@ actor DFlashEngine: InferenceEngine {
                 throw EngineError.loadFailed("adapter \(adapterDirectory.lastPathComponent): \(error.localizedDescription)")
             }
         }
-        vision = await Self.loadVision(directory: modelDirectory, text: loaded)
+        visionDirectory = modelDirectory
     }
 
     /// The vision half of a multimodal checkpoint, built over the resident text model. A
@@ -299,6 +303,7 @@ actor DFlashEngine: InferenceEngine {
         plain?.clear()
         plain = nil
         stopTokens = []
+        visionDirectory = nil
         if let vision {
             await vision.unload()
             self.vision = nil
@@ -319,6 +324,10 @@ actor DFlashEngine: InferenceEngine {
     ) async throws -> AsyncStream<EngineEvent> {
         guard let context else { throw EngineError.notLoaded }
         if turns.contains(where: { !$0.images.isEmpty }) {
+            if vision == nil, let directory = visionDirectory {
+                visionDirectory = nil
+                vision = await Self.loadVision(directory: directory, text: context)
+            }
             guard let vision else { throw EngineError.noVision }
             return try await vision.generate(turns: turns, options: options)
         }

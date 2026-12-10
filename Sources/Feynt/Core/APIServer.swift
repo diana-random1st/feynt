@@ -133,6 +133,8 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             responder.sendJSON(status: 200, object: modelsPayload())
         case ("POST", "/v1/chat/completions"):
             handleCompletion(request, responder)
+        case ("POST", "/load"):
+            handleLoad(request, responder)
         case ("POST", "/mcp"):
             handleMCP(request, responder)
         case ("GET", "/mcp"), ("DELETE", "/mcp"):
@@ -150,6 +152,21 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             responder.sendJSON(
                 status: 404, object: ["error": ["message": "unknown route \(path)"]])
         }
+    }
+
+    /// Starts loading a model and answers at once. `feynt` calls it as a session opens, so
+    /// the weights load while the first prompt is being typed instead of after it is sent;
+    /// the completion that follows waits on the same load.
+    private func handleLoad(_ request: HTTPRequest, _ responder: HTTPResponder) {
+        let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+        guard let spec = resolveModel(body?["model"] as? String), ModelResolver.isPresent(spec) else {
+            responder.sendJSON(
+                status: 404,
+                object: ["error": ["message": "no such model on disk", "code": "model_not_found"]])
+            return
+        }
+        Task { [engine] in _ = await engine.ensureLoaded(spec) }
+        responder.sendJSON(status: 202, object: ["model": spec.repo, "status": "loading"])
     }
 
     private func healthPayload() -> [String: Any] {

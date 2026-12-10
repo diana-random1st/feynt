@@ -53,6 +53,18 @@ public struct AgentClient: Sendable {
         return (response as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// Asks the app to start loading the model, without waiting for it: the weights then
+    /// load while the user types. An app too old to know the route answers 404, which
+    /// costs nothing - the first completion loads the model as before.
+    public func preload(model: String?) {
+        var request = URLRequest(url: base.appendingPathComponent("load"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: model.map { ["model": $0] } ?? [:])
+        request.timeoutInterval = 5
+        session.dataTask(with: request).resume()
+    }
+
     /// The reasoning levels a request can ask for, least to most.
     public static let reasoningLevels = ["low", "high", "xhigh"]
 

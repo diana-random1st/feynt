@@ -356,6 +356,8 @@ func run() async -> Int32 {
 
     let client = AgentClient(port: options.port ?? storedPort() ?? 19234)
     await connect(client)
+    // The model loads while the first prompt is typed; a task given up front loads it itself.
+    if !options.printMode { client.preload(model: options.model) }
 
     let screen = Screen(answerOnStdout: options.printMode, timing: options.timing)
     let tools = AgentTools(

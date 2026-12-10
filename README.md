@@ -171,6 +171,7 @@ dependencies. Requests are served strictly one at a time, because the GPU is not
 | POST | `/v1/chat/completions` | a plain answer, or SSE when `stream: true` |
 | GET | `/v1/models` | the model list |
 | GET | `/health` | `ok` / `loading` / `no_model` / `error` |
+| POST | `/load` | start loading a model (`model` optional) and answer at once |
 | GET | `/metrics` | requests, tokens, speed, accepted tokens per round |
 
 `messages`, `tools`, `max_tokens`, `stream`, `temperature`, `reasoning_effort` and
@@ -220,8 +221,9 @@ as `images: [{data, mimeType}]`, and over A2A as a `raw` part with an image `med
 Images go inline, base64. A URL to an image is refused rather than fetched, because a
 server that fetches what a client names can be pointed at the local network.
 
-The checkpoints carry a vision tower that a text-only load skips. Feynt loads it next to
-the resident text model and points the vision model's language-model weights at the text
+The checkpoints carry a vision tower that a text-only load skips. Feynt loads it on the
+first request that carries an image (0.9 s on Qwen4-35B-A3B), next to the resident text
+model, and points the vision model's language-model weights at the text
 model's own arrays, so vision costs the tower alone — 0.9 GB on Qwen4-35B-A3B, 0.67 GB on
 the 4B. The text model itself is left as it was, so text keeps its speed.
 
