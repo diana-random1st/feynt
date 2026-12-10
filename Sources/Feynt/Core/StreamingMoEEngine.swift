@@ -49,6 +49,7 @@ actor StreamingMoEEngine: InferenceEngine {
             source = try await engine.generate(
                 requestID: requestID, turns: turns,
                 options: .init(maxTokens: options.maxTokens, thinking: options.thinking,
+                    reasoningEffort: options.reasoningEffort,
                                tools: options.tools, contextLimit: options.contextLimit))
         } catch StreamingInferenceV1.Failure.notLoaded {
             throw EngineError.notLoaded

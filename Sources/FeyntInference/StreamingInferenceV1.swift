@@ -22,15 +22,18 @@ public actor StreamingInferenceV1 {
     public struct Options: Sendable {
         public var maxTokens: Int
         public var thinking: Bool
+        /// The template's reasoning level; read only with `thinking` on.
+        public var reasoningEffort: String?
         public var tools: [[String: any Sendable]]?
         public var contextLimit: Int?
 
         public init(
-            maxTokens: Int = 4096, thinking: Bool = false,
+            maxTokens: Int = 4096, thinking: Bool = false, reasoningEffort: String? = nil,
             tools: [[String: any Sendable]]? = nil, contextLimit: Int? = nil
         ) {
             self.maxTokens = maxTokens
             self.thinking = thinking
+            self.reasoningEffort = reasoningEffort
             self.tools = tools
             self.contextLimit = contextLimit
         }
@@ -179,9 +182,11 @@ public actor StreamingInferenceV1 {
         guard options.maxTokens > 0, !turns.isEmpty else { throw Failure.invalidRequest }
         guard !turns.contains(where: { !$0.images.isEmpty }) else { throw Failure.imagesUnsupported }
         let messages = DefaultMessageGenerator().generate(messages: ToolBridge.messages(from: turns))
+        // Qwen4's template raises on an effort beside `enable_thinking=false`.
+        var templateContext: [String: any Sendable] = ["enable_thinking": options.thinking]
+        if options.thinking, let effort = options.reasoningEffort { templateContext["reasoning_effort"] = effort }
         let prompt = try session.tokenizer.applyChatTemplate(
-            messages: messages, tools: options.tools,
-            additionalContext: ["enable_thinking": options.thinking])
+            messages: messages, tools: options.tools, additionalContext: templateContext)
         let limit = min(options.contextLimit ?? Self.maxContext, Self.maxContext)
         guard limit >= prompt.count, options.maxTokens <= limit - prompt.count else {
             throw Failure.contextTooLong(prompt: prompt.count, reply: options.maxTokens, limit: limit)

@@ -76,8 +76,15 @@ func parse(_ arguments: [String]) -> Options {
             options.auto = mode
         case "--network": options.network = true
         case "--think":
-            if index + 1 < arguments.count, AgentClient.reasoningLevels.contains(arguments[index + 1]) {
-                options.think = value(argument)
+            // The level is optional, so only a word that is one is taken as it; `off` is
+            // what /think calls no reasoning, and it used to be left over as a stray argument.
+            let next = index + 1 < arguments.count ? arguments[index + 1].lowercased() : ""
+            if AgentClient.reasoningLevels.contains(next) {
+                options.think = next
+                index += 1
+            } else if next == "off" {
+                options.think = nil
+                index += 1
             } else {
                 options.think = "high"
             }
@@ -188,7 +195,7 @@ final class Screen: AgentOutput, @unchecked Sendable {
             } else {
                 Terminal.error(AgentText.visible(chunk))
             }
-            midLine = !chunk.hasSuffix("\n")
+            if let last = chunk.last { midLine = !last.isNewline }
         }
     }
 
@@ -198,8 +205,10 @@ final class Screen: AgentOutput, @unchecked Sendable {
                 Terminal.error("\n")
                 midLine = false
             }
+            guard let last = chunk.last else { return }
             Terminal.error(Terminal.dim(AgentText.visible(chunk)))
-            midReasoning = !chunk.hasSuffix("\n")
+            // `isNewline`: "\r\n" is one character and has no "\n" suffix.
+            midReasoning = !last.isNewline
         }
     }
 

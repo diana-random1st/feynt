@@ -166,7 +166,12 @@ actor MLXEngine: InferenceEngine {
         let promptTail = context.tokenizer.decode(tokenIds: Array(input.text.tokens.asArray(Int.self).suffix(8)))
         return AsyncStream<EngineEvent> { continuation in
             let task = Task {
-                var splitter = ThinkingSplitter(promptTail: promptTail)
+                // A model with a reasoning configuration has its block routed by the library,
+                // which sends the answer as plain chunks: primed here too, the splitter would
+                // wait for a closing tag that never comes and call the whole answer reasoning.
+                var splitter =
+                    context.configuration.reasoningConfig == nil
+                    ? ThinkingSplitter(promptTail: promptTail) : ThinkingSplitter()
                 for await item in raw {
                     switch item {
                     case .chunk(let text):
