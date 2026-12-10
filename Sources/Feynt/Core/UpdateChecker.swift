@@ -17,8 +17,8 @@ struct AvailableUpdate: Equatable {
 /// `brew upgrade --cask feynt`, and the menu item opens the release page for anyone who
 /// installed from the DMG.
 ///
-/// One request to GitHub's public releases API, shortly after launch and then once a day.
-/// Nothing about the machine or its use is sent; the request carries only the app's version
+/// One request to the repository's `releases/latest` page, shortly after launch and then once
+/// a day. Nothing about the machine or its use is sent; the request carries only the app's version
 /// in its User-Agent, which GitHub asks every client to set.
 @MainActor
 final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
@@ -28,8 +28,12 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
     private var timer: Timer?
     private var subscription: AnyCancellable?
 
+    /// The web page, not api.github.com: the API allows 60 requests an hour per address
+    /// without a token, and behind a shared address (a VPN, iCloud Private Relay, an office)
+    /// others spend them - every check answered HTTP 403 there. The page redirects to
+    /// `releases/tag/<tag>` and has no such limit.
     private static let latestRelease = URL(
-        string: "https://api.github.com/repos/diana-random1st/feynt/releases/latest")!
+        string: "https://github.com/diana-random1st/feynt/releases/latest")!
     private static let interval: TimeInterval = 24 * 60 * 60
     /// The first check waits for the launch to settle - the model load and the listener
     /// matter more in those seconds than a version number does.
@@ -113,33 +117,33 @@ final class UpdateChecker: NSObject, ObservableObject, UNUserNotificationCenterD
 
     // MARK: - GitHub
 
-    private struct Release: Decodable {
-        let tagName: String
-        let htmlURL: URL
-        enum CodingKeys: String, CodingKey {
-            case tagName = "tag_name"
-            case htmlURL = "html_url"
-        }
-    }
-
     /// `releases/latest` already skips drafts and pre-releases, so a release cut but not yet
-    /// published is never announced.
+    /// published is never announced. Only the address the redirect ends at is read.
     private static func fetchLatest(userAgent: String) async throws -> AvailableUpdate {
         var request = URLRequest(url: latestRelease, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.httpMethod = "HEAD"
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            // GitHub says why in the body - rate limit, abuse detection, a moved repository -
-            // and a bare status code left a 403 with no way to tell which.
-            let reason = String(decoding: data.prefix(160), as: UTF8.self)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200, let page = response.url, let update = release(at: page) else {
+            let landed = response.url?.absoluteString ?? "nowhere"
             throw URLError(
-                .badServerResponse, userInfo: [NSLocalizedDescriptionKey: "HTTP \(code) \(reason)"])
+                .badServerResponse,
+                userInfo: [NSLocalizedDescriptionKey: "HTTP \(code) at \(landed), not a release page"])
         }
-        let release = try JSONDecoder().decode(Release.self, from: data)
-        let version = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName
-        return AvailableUpdate(version: version, page: release.htmlURL)
+        return update
+    }
+
+    /// The release a `releases/tag/v0.10.1` page is for. A repository with no release
+    /// redirects to `/releases`, which is none.
+    static func release(at page: URL) -> AvailableUpdate? {
+        let parts = page.pathComponents
+        guard page.host == latestRelease.host, parts.count >= 2, parts[parts.count - 2] == "tag",
+            let tag = parts.last
+        else { return nil }
+        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        guard !version.isEmpty, version.allSatisfy({ $0.isNumber || $0 == "." }) else { return nil }
+        return AvailableUpdate(version: version, page: page)
     }
 
     /// Numeric, component by component, so 0.10.0 is newer than 0.9.9 - a string comparison
