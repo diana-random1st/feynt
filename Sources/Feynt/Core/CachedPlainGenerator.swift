@@ -25,18 +25,31 @@ import MLXLMCommon
 /// - a few tokens short of the prompt's end (`snapshotSlack`), below the assistant header the
 ///   next turn renders differently, as the DFlash loop places it;
 /// - the end of the reply, since the next turn's prompt contains it.
+///
+/// Greedy decoding of a model the Metal decoder runs (Qwen4) decodes there: the prefill stops
+/// one token short and the decoder forwards the last token, then each next one, with the
+/// same tokens and caches as mlx. `FEYNT_METAL_DECODE=0` decodes the same way on mlx.
 final class CachedPlainGenerator: @unchecked Sendable {
     struct Statistics {
         var tokens = 0
         var reusedPromptTokens = 0
         var prefillSeconds: Double = 0
         var seconds: Double = 0
+        /// Decoded on the Metal decoder.
+        var metal = false
     }
 
     private let model: any LanguageModel
     let prefixCache: PrefixCache
     /// System prompts, one per agent or chat that has been talking to this model lately.
     let rootCache = PrefixCache(slots: 2, byteLimit: 4 << 30)
+
+    /// Off with `FEYNT_METAL_DECODE=0`: the A/B switch against mlx's decode.
+    private static let metalEnabled =
+        ProcessInfo.processInfo.environment["FEYNT_METAL_DECODE"] != "0"
+    private let metalLock = NSLock()
+    private var metalChecked = false
+    private var metalStorage: Qwen4ExpMetalGreedyDecoder?
 
     init(model: any LanguageModel, prefixCache: PrefixCache) {
         self.model = model
@@ -46,6 +59,24 @@ final class CachedPlainGenerator: @unchecked Sendable {
     func clear() {
         prefixCache.clear()
         rootCache.clear()
+        metalLock.lock()
+        metalStorage?.clear()
+        metalLock.unlock()
+    }
+
+    /// The model's Metal decoder, nil when it has none. Built on first use, after the engine
+    /// has finished changing the model's layers.
+    private var metalDecoder: Qwen4ExpMetalGreedyDecoder? {
+        metalLock.lock()
+        defer { metalLock.unlock() }
+        if !metalChecked {
+            metalChecked = true
+            metalStorage = Qwen4ExpMetalGreedyDecoder(model: model)
+            if metalStorage != nil {
+                AppLog.write("plain: greedy decode on \(Self.metalEnabled ? "Metal" : "mlx (FEYNT_METAL_DECODE=0)")")
+            }
+        }
+        return metalStorage
     }
 
     /// Generates into `onToken` until a stop token, `maximumTokens`, or cancellation; a stop
@@ -88,21 +119,44 @@ final class CachedPlainGenerator: @unchecked Sendable {
             prefilled = stop
         }
 
-        var iterator = try TokenIterator(
-            input: Self.input(Array(prompt[prefilled...])), model: model, cache: cache,
-            processor: parameters.processor(), sampler: parameters.sampler(),
-            prefill: parameters.prefill, maxTokens: parameters.maxTokens)
-
-        // Each token `next()` returns has already been forwarded into the cache - the
-        // iterator samples one ahead - so the cache ends holding the prompt plus every token
-        // handed out, the stop token included.
         var emitted: [Int] = []
-        while !isCancelled(), let token = iterator.next() {
+        func hand(_ token: Int) -> Bool {
             // The prefill is evaluated lazily and only waited on here, with the first token.
             if emitted.isEmpty { statistics.prefillSeconds = Date().timeIntervalSince(start) }
             emitted.append(token)
             onToken(token)
-            if stopTokens.contains(token) { break }
+            return !stopTokens.contains(token) && !isCancelled()
+        }
+
+        // Each token handed out has already been forwarded into the cache - mlx's iterator
+        // samples one ahead, the Metal decoder keeps the next step queued - so the cache ends
+        // holding the prompt plus every token handed out, the stop token included.
+        let greedy = parameters.temperature == 0 && parameters.processor() == nil
+        if greedy, prefilled < prompt.count, let metal = metalDecoder {
+            let last = prompt.count - 1
+            if prefilled < last {
+                _ = try TokenIterator(
+                    input: Self.input(Array(prompt[prefilled ..< last])), model: model,
+                    cache: cache, processor: nil, sampler: ArgMaxSampler(),
+                    prefill: parameters.prefill, maxTokens: 0)
+                eval(cache.flatMap(\.state))
+            }
+            let onMetal =
+                Self.metalEnabled
+                ? try metal.generate(
+                    cache: cache, token: prompt[last], maxTokens: parameters.maxTokens,
+                    onToken: hand)
+                : false
+            statistics.metal = onMetal
+            if !onMetal {
+                try decode(
+                    Self.input([prompt[last]]), cache: cache, parameters: parameters,
+                    isCancelled: isCancelled, hand: hand)
+            }
+        } else {
+            try decode(
+                Self.input(Array(prompt[prefilled...])), cache: cache, parameters: parameters,
+                isCancelled: isCancelled, hand: hand)
         }
         statistics.tokens = emitted.count
         statistics.seconds = Date().timeIntervalSince(start)
@@ -112,6 +166,20 @@ final class CachedPlainGenerator: @unchecked Sendable {
             prefixCache.store(tokens: transcript, target: cache, drafter: [], context: MLXArray(0))
         }
         return statistics
+    }
+
+    /// mlx's decode of `input`, the rest of the prompt, until `hand` returns false.
+    private func decode(
+        _ input: LMInput, cache: [KVCache], parameters: GenerateParameters,
+        isCancelled: () -> Bool, hand: (Int) -> Bool
+    ) throws {
+        var iterator = try TokenIterator(
+            input: input, model: model, cache: cache, processor: parameters.processor(),
+            sampler: parameters.sampler(), prefill: parameters.prefill,
+            maxTokens: parameters.maxTokens)
+        while !isCancelled(), let token = iterator.next() {
+            if !hand(token) { break }
+        }
     }
 
     private static func input(_ tokens: [Int]) -> LMInput {

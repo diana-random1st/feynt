@@ -503,10 +503,11 @@ actor DFlashEngine: InferenceEngine {
                     // Whether an agent's turns hit the cache is invisible from outside; this
                     // line is how a client that busts it gets noticed.
                     AppLog.write(String(
-                        format: "plain: prompt %d, cached %d (root %@, last %@), prefill %.1fs, %d tokens at %.1f tok/s",
+                        format: "plain: prompt %d, cached %d (root %@, last %@), prefill %.1fs, %d tokens at %.1f tok/s%@",
                         prompt.count, statistics.reusedPromptTokens,
                         root.map(String.init) ?? "-", checkpoints.first.map(String.init) ?? "-",
-                        statistics.prefillSeconds, statistics.tokens, stats.tokensPerSecond))
+                        statistics.prefillSeconds, statistics.tokens, stats.tokensPerSecond,
+                        statistics.metal ? " on Metal" : ""))
                     continuation.yield(.finished(stats))
                 } catch {
                     continuation.yield(.failed(error.localizedDescription))
