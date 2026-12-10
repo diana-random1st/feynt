@@ -89,13 +89,16 @@ final class ChatStore: ObservableObject {
 
         streamTask = Task { [weak self] in
             guard let self else { return }
+            // The chat window offers every connected MCP server; the first message with
+            // tools on starts them, while the model loads rather than after it.
+            let withTools = tools != nil
+            async let servers = withTools ? self.mcp.toolSet(trustedOnly: false) : nil
             guard await self.engine.ensureLoaded() else {
+                _ = await servers
                 self.finishStream(error: "No model loaded")
                 return
             }
-            // The chat window offers every connected MCP server; the first message with
-            // tools on starts them.
-            if tools != nil { tools?.mcp = await self.mcp.toolSet(trustedOnly: false) }
+            if let connected = await servers { tools?.mcp = connected }
             var current = placeholder.id
             var needsBubble = false
             let started = Date()
