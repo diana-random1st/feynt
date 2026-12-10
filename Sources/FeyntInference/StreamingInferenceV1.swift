@@ -263,7 +263,7 @@ private final class Session: @unchecked Sendable {
     func run(prompt: [Int], maxTokens: Int, tools: [[String: any Sendable]]?, cancel: CancelFlag,
              emit: (EngineEvent) -> Void) throws {
         guard !cancel.isSet else { throw CancellationError() }
-        var splitter = ThinkingSplitter()
+        var splitter = ThinkingSplitter(promptTail: tokenizer.decode(tokenIds: Array(prompt.suffix(8))))
         var detokenizer = NaiveStreamingDetokenizer(tokenizer: tokenizer)
         let toolCalls = ToolCallProcessor(format: toolFormat, tools: tools)
         func forward(_ outputs: [ToolCallProcessor.Output]) {

@@ -153,7 +153,18 @@ private final class Browser: @unchecked Sendable {
             let delay = self.delay
             Task {
                 try? await Task.sleep(for: delay)
-                _ = try? await URLSession.shared.data(from: url)
+                // Said aloud: a request that never reaches the callback leaves the sign-in
+                // waiting out its five minutes, and the reason is only known here.
+                do {
+                    let (_, response) = try await URLSession.shared.data(from: url)
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if response.url?.path != "/callback" {
+                        FileHandle.standardError.write(
+                            Data("test browser: ended at \(response.url?.absoluteString ?? "?") with \(status)\n".utf8))
+                    }
+                } catch {
+                    FileHandle.standardError.write(Data("test browser: \(url.path) failed: \(error)\n".utf8))
+                }
             }
         }
     }

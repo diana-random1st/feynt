@@ -365,9 +365,10 @@ actor DFlashEngine: InferenceEngine {
             prompt: prompt, root: boundaries.root, checkpoints: boundaries.last.map { [$0] } ?? [],
             options: options, speculative: speculative, stopTokens: stops)
 
+        let promptTail = tokenizer.decode(tokenIds: Array(prompt.suffix(8)))
         return AsyncStream<EngineEvent> { continuation in
             let task = Task {
-                var splitter = ThinkingSplitter()
+                var splitter = ThinkingSplitter(promptTail: promptTail)
                 // Incremental decode: re-decoding the whole array per token is quadratic, and
                 // a token is often half a UTF-8 character, which a per-token `decode` mangles.
                 var detokenizer = NaiveStreamingDetokenizer(tokenizer: tokenizer)

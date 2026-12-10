@@ -152,6 +152,7 @@ final class Screen: AgentOutput, @unchecked Sendable {
     /// When the request or the tool call in flight began.
     private var mark = Date()
     private var midLine = false
+    private var midReasoning = false
     private(set) var requests = 0
     private(set) var last = AgentUsage()
 
@@ -163,14 +164,23 @@ final class Screen: AgentOutput, @unchecked Sendable {
     func beginTurn() { lock.withLock { mark = Date() } }
 
     private func breakLine() {
+        endReasoning()
         if midLine {
             if answerOnStdout { Terminal.out("\n") } else { Terminal.error("\n") }
             midLine = false
         }
     }
 
+    /// Reasoning is on stderr whatever the answer is on, so its line ends there: counted
+    /// with the answer's, it put a stray newline into a piped answer and none after itself.
+    private func endReasoning() {
+        if midReasoning { Terminal.error("\n") }
+        midReasoning = false
+    }
+
     func text(_ chunk: String) {
         lock.withLock {
+            endReasoning()
             // The answer on a pipe is data and goes out as it is; on a screen it is text a
             // model wrote, and its control characters are spelled out.
             if answerOnStdout {
@@ -184,8 +194,12 @@ final class Screen: AgentOutput, @unchecked Sendable {
 
     func reasoning(_ chunk: String) {
         lock.withLock {
+            if midLine, !answerOnStdout {
+                Terminal.error("\n")
+                midLine = false
+            }
             Terminal.error(Terminal.dim(AgentText.visible(chunk)))
-            midLine = !chunk.hasSuffix("\n")
+            midReasoning = !chunk.hasSuffix("\n")
         }
     }
 

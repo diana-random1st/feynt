@@ -14,6 +14,14 @@ package struct ThinkingSplitter {
 
     package init() {}
 
+    /// A splitter for a reply to a prompt that ends as `promptTail` does. Qwen4's template
+    /// opens the `<think>` block itself, as the last thing in the prompt, so the reply
+    /// starts inside it and only the closing tag ever arrives: without this the reasoning
+    /// came out as the answer, `</think>` and all.
+    package init(promptTail: String) {
+        inThinking = promptTail.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(Self.open)
+    }
+
     /// Longest prefix of either tag that could still be completed by the next chunk.
     private var maxTagLength: Int { max(Self.open.count, Self.close.count) }
 

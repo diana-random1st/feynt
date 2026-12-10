@@ -163,9 +163,10 @@ actor MLXEngine: InferenceEngine {
         }
 
         let speculative = drafter != nil
+        let promptTail = context.tokenizer.decode(tokenIds: Array(input.text.tokens.asArray(Int.self).suffix(8)))
         return AsyncStream<EngineEvent> { continuation in
             let task = Task {
-                var splitter = ThinkingSplitter()
+                var splitter = ThinkingSplitter(promptTail: promptTail)
                 for await item in raw {
                     switch item {
                     case .chunk(let text):
