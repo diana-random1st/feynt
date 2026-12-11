@@ -26,6 +26,8 @@ public final class AgentSession {
         case turnLimit
         /// The model kept asking for calls it had made, whose results do not change.
         case stuck
+        /// The model ran command after command after its last change and changed nothing more.
+        case unchecked
     }
 
     public private(set) var messages: [[String: Any]]
@@ -53,6 +55,16 @@ public final class AgentSession {
     /// even when they fail the same way each time.
     static let repeatedCalls = 2
     static let repeatRefusals = 2
+
+    /// How many commands in a row the model may run after its last change to a file before
+    /// it is told to finish, and before the turn is stopped. A change that cannot be
+    /// checked where the agent runs sends a small model looking for another way, each
+    /// command new, so the count of repeats never starts: a task whose edits were done by
+    /// the eighth request ran thirty-one more commands, 80 of its 105 seconds, hunting
+    /// for a compiler setup. Only `bash` after a change counts, and a further change
+    /// starts the count again, so reading code and fixing what a test found are not this.
+    static let commandsBeforeTold = 4
+    static let commandsBeforeStopped = 8
 
     /// What makes two calls the same one: the name, and the arguments with their keys in
     /// one order. The app parses a call and writes its arguments out again, so the same
@@ -143,6 +155,8 @@ public final class AgentSession {
         var results: Set<String> = []
         var repeats = 0
         var refusals = 0
+        var changed = false
+        var commands = 0
         do {
             for _ in 0 ..< maxTurns {
                 var reply = ""
@@ -177,7 +191,7 @@ public final class AgentSession {
                     try Task.checkCancellation()
                     output.toolStarted(call)
                     let key = Self.identity(of: call)
-                    let outcome: ToolOutcome
+                    var outcome: ToolOutcome
                     if repeats >= Self.repeatedCalls, made.contains(key) {
                         refusals += 1
                         outcome = ToolOutcome(
@@ -189,6 +203,18 @@ public final class AgentSession {
                         outcome = await tools.run(call.name, argumentsJSON: call.argumentsJSON)
                         made.insert(key)
                         repeats = results.insert(key + "\u{0}" + outcome.text).inserted ? 0 : repeats + 1
+                        if call.name == "edit_file" || call.name == "write_file" {
+                            if !outcome.isError { (changed, commands) = (true, 0) }
+                        } else if call.name == "bash", changed {
+                            commands += 1
+                            if commands == Self.commandsBeforeTold {
+                                outcome = ToolOutcome(
+                                    text: outcome.text + "\n\n[feynt] That is \(commands) commands since your last "
+                                        + "change to a file. If the change cannot be checked here, stop looking "
+                                        + "for a way: answer the user now and say it was not checked.",
+                                    isError: outcome.isError, note: outcome.note)
+                            }
+                        }
                     }
                     output.toolFinished(call, outcome)
                     messages.append([
@@ -204,6 +230,19 @@ public final class AgentSession {
                             ])
                         }
                         return (try await closing("You kept repeating calls whose results did not change."), .stuck)
+                    }
+                    if commands >= Self.commandsBeforeStopped {
+                        for rest in pending {
+                            messages.append([
+                                "role": "tool", "tool_call_id": rest.id, "name": rest.name,
+                                "content": "Not run: the turn was stopped.",
+                            ])
+                        }
+                        return (
+                            try await closing(
+                                "You ran \(commands) commands after your last change to a file and changed nothing more."),
+                            .unchecked
+                        )
                     }
                 }
             }

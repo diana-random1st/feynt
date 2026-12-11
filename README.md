@@ -333,7 +333,9 @@ while the first message is typed, so the first request starts from the cache. Th
 `xhigh` at start, or `/think <level>` in a session, changes it. `--timing`, `--model`, `--port` and
 `--max-turns` are in `feynt --help`. The prompt edits like a shell's: the arrow keys move
 in the line and recall earlier ones. A model that goes round in a cycle, making calls it
-has already made and getting the results they had, is told so after two such calls in a row and stopped after two more tries. A turn stopped
+has already made and getting the results they had, is told so after two such calls in a row and stopped after two more tries. One that
+runs command after command once its changes are made, looking for a way to check them where
+none works, is told to finish after four commands and stopped after eight. A turn stopped
 that way, or at `--max-turns`, gets one more request that asks for an answer with what
 the model already knows; a tool call made in it is not run.
 

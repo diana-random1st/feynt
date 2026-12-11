@@ -590,6 +590,49 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(answer == "done" && ending == .answered)
     }
 
+    @Test func commandAfterCommandSinceTheLastChangeIsStopped() async throws {
+        try write("a.txt", "one\n")
+        let edit = AgentToolCall(id: "e", name: "edit_file", argumentsJSON: json(["path": "a.txt", "old_text": "one", "new_text": "two"]))
+        // Eight commands, each new, so the count of repeats never starts.
+        let commands = (1 ... 8).map {
+            ("", [AgentToolCall(id: "b\($0)", name: "bash", argumentsJSON: json(["command": "echo try \($0)"]))])
+        }
+        let model = ScriptedModel([("", [edit])] + commands + [("Changed, not checked.", [])])
+        let (tools, _) = tools(Array(repeating: .yes, count: 9))
+        let session = AgentSession(tools: tools, maxTurns: 30, output: SilentOutput(), complete: model.complete)
+        let (answer, ending) = try await session.send("change it")
+        #expect(ending == .unchecked && answer == "Changed, not checked.")
+        #expect(model.requests.count == 10)
+        // The fourth command's result says so once; the eighth ends the turn.
+        let told = session.messages.filter { ($0["content"] as? String)?.contains("[feynt] That is 4 commands") == true }
+        #expect(told.count == 1 && told.first?["tool_call_id"] as? String == "b4")
+    }
+
+    @Test func commandsBetweenChangesAreNotCounted() async throws {
+        try write("a.txt", "0\n")
+        var script: [(String, [AgentToolCall])] = []
+        for step in 0 ..< 3 {
+            script.append(("", [AgentToolCall(
+                id: "e", name: "edit_file",
+                argumentsJSON: json(["path": "a.txt", "old_text": "\(step)", "new_text": "\(step + 1)"]))]))
+            for check in 1 ... 3 {
+                script.append(("", [AgentToolCall(
+                    id: "b", name: "bash", argumentsJSON: json(["command": "echo step \(step) check \(check)"]))]))
+            }
+        }
+        // Before any change, commands are the work itself: five of them are not told anything.
+        let first = (1 ... 5).map {
+            ("", [AgentToolCall(id: "p", name: "bash", argumentsJSON: json(["command": "echo look \($0)"]))])
+        }
+        let model = ScriptedModel(first + script + [("done", [])])
+        let (tools, _) = tools(Array(repeating: .yes, count: 17))
+        let session = AgentSession(tools: tools, maxTurns: 30, output: SilentOutput(), complete: model.complete)
+        let (answer, ending) = try await session.send("fix it")
+        #expect(answer == "done" && ending == .answered)
+        #expect(!session.messages.contains { ($0["content"] as? String)?.contains("[feynt] That is") == true })
+        #expect(read("a.txt") == "3\n")
+    }
+
     @Test func aCallWhoseResultChangesIsNotALoop() async throws {
         try write("a.txt", "x\n")
         let read = AgentToolCall(id: "c", name: "read_file", argumentsJSON: json(["path": "a.txt"]))

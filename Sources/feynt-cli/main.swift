@@ -395,6 +395,8 @@ func run() async -> Int32 {
                     Terminal.note("\nstopped: \(options.maxTurns) requests without a final answer")
                 } else if ending == .stuck {
                     Terminal.note("\nstopped: the model kept repeating calls whose results did not change")
+                } else if ending == .unchecked {
+                    Terminal.note("\nstopped: command after command since the last change, and nothing more changed")
                 }
             } catch is CancellationError {
                 Terminal.note("\ninterrupted")
