@@ -328,11 +328,14 @@ last of those.
 Its tools run in the `feynt` process and talk to the app over `/v1/chat/completions`, so
 the model is loaded once and the prefix cache is shared. The system prompt and six tools
 take about 1,000 tokens: on Qwen4 a fix-the-failing-test task takes about 6 s with the
-model warm. The agent answers without reasoning unless asked: `--think low`, `high` or
+model warm. An interactive session has the app load the model and prefill that prompt
+while the first message is typed, so the first request starts from the cache. The agent answers without reasoning unless asked: `--think low`, `high` or
 `xhigh` at start, or `/think <level>` in a session. `--timing`, `--model`, `--port` and
 `--max-turns` are in `feynt --help`. The prompt edits like a shell's: the arrow keys move
 in the line and recall earlier ones. A model that keeps asking for the same call with the
-same result is told so after three runs and stopped after two more tries.
+same result is told so after three runs and stopped after two more tries. A turn stopped
+that way, or at `--max-turns`, gets one more request that asks for an answer with what
+the model already knows; a tool call made in it is not run.
 
 ## Diagnosing a download
 

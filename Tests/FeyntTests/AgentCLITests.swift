@@ -491,9 +491,11 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         let model = ScriptedModel(Array(repeating: ("", [call]), count: 5))
         let (tools, _) = tools()
         let session = AgentSession(tools: tools, maxTurns: 3, output: SilentOutput(), complete: model.complete)
-        let (_, ending) = try await session.send("loop")
+        let (answer, ending) = try await session.send("loop")
         #expect(ending == .turnLimit)
-        #expect(model.requests.count == 3)
+        // Three requests, then one that asks for an answer; a call made in it is not run.
+        #expect(model.requests.count == 4)
+        #expect(answer.isEmpty && session.messages.last?["tool_calls"] == nil)
     }
 
     @Test func aFailedRequestLeavesNoCallWithoutAResult() async throws {
@@ -520,16 +522,18 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
     @Test func aCallRepeatedWithOneResultIsStopped() async throws {
         try write("a.txt", "x\n")
         let call = AgentToolCall(id: "c", name: "read_file", argumentsJSON: json(["path": "a.txt"]))
-        let model = ScriptedModel(Array(repeating: ("", [call]), count: 12))
+        let model = ScriptedModel(Array(repeating: ("", [call]), count: 5) + [("a.txt holds x.", [])])
         let (tools, _) = tools()
         let output = SilentOutput()
         let session = AgentSession(tools: tools, maxTurns: 12, output: output, complete: model.complete)
-        let (_, ending) = try await session.send("loop")
-        // Three runs, then two refusals that tell the model why, then the turn ends.
-        #expect(ending == .stuck)
-        #expect(model.requests.count == 5)
+        let (answer, ending) = try await session.send("loop")
+        // Three runs, two refusals that tell the model why, then one request for an answer.
+        #expect(ending == .stuck && answer == "a.txt holds x.")
+        #expect(model.requests.count == 6)
         #expect(output.notes.filter { $0.hasPrefix("not run again") }.count == 2)
-        #expect((session.messages.last?["content"] as? String)?.hasPrefix("Not run: this exact call ran 3 times") == true)
+        let tail = session.messages.suffix(3).map { $0["content"] as? String ?? "" }
+        #expect(tail[0].hasPrefix("Not run: this exact call ran 3 times"))
+        #expect(tail[1].hasPrefix("[feynt] You kept repeating one call") && tail[2] == "a.txt holds x.")
     }
 
     @Test func aCallWhoseResultChangesIsNotALoop() async throws {

@@ -82,6 +82,35 @@ public final class AgentSession {
         """
     }
 
+    /// One more request when a turn is stopped, asking for an answer instead of leaving none.
+    ///
+    /// A model that looped on a failing command had usually read what the user asked about
+    /// several requests earlier: stopped without this, the turn ended with nothing on the
+    /// screen. The tools stay in the request, since dropping them would change the start
+    /// of the prompt and cost the whole cached conversation; a call made anyway is not run
+    /// and not recorded.
+    private func closing(_ why: String) async throws -> String {
+        messages.append([
+            "role": "user",
+            "content": "[feynt] \(why) The turn is stopped: do not call any tool. Answer the user now in "
+                + "plain text with what you found or did, and say what is left undone.",
+        ])
+        var reply = ""
+        for try await event in complete(messages, AgentTools.definitions) {
+            switch event {
+            case .text(let chunk):
+                reply += chunk
+                output.text(chunk)
+            case .reasoning(let chunk):
+                output.reasoning(chunk)
+            case .finished(_, let usage):
+                output.requestFinished(usage)
+            }
+        }
+        messages.append(["role": "assistant", "content": reply])
+        return reply
+    }
+
     /// Forgets the conversation, keeping the system prompt.
     public func clear() {
         messages.removeSubrange(1...)
@@ -159,11 +188,11 @@ public final class AgentSession {
                                 "content": "Not run: the turn was stopped.",
                             ])
                         }
-                        return ("", .stuck)
+                        return (try await closing("You kept repeating one call whose result did not change."), .stuck)
                     }
                 }
             }
-            return ("", .turnLimit)
+            return (try await closing("This turn has used all \(maxTurns) of its requests."), .turnLimit)
         } catch {
             for call in pending {
                 messages.append([
