@@ -30,6 +30,8 @@ actor DFlashEngine: InferenceEngine {
     /// it costs 0.9 s and 0.89 GB on Qwen4, and most sessions never send one. Nil once
     /// tried, so a tower that failed to load is not retried on every image.
     private var visionDirectory: URL?
+    /// Held from load to unload so mlx keeps the weights wired; see `load`.
+    private var wired: WiredMemoryTicket?
     /// EOS ids for the loaded target, resolved once at load time.
     private var stopTokens: Set<Int> = []
 
@@ -117,6 +119,22 @@ actor DFlashEngine: InferenceEngine {
             }
         }
         visionDirectory = modelDirectory
+        // Without a wired limit macOS stops keeping the weights resident once the GPU has
+        // been idle for about a second, and the next request waits for them: a follow-up
+        // that prefills in 100 ms took 610-850 ms after any pause of a second or more,
+        // which is every request after a tool that ran that long or a user who read the
+        // answer. Half of that is mlx's side, fixed here; the other half is the Metal
+        // decoder's own buffers, which it keeps resident itself. Held while the model is
+        // loaded rather than per request: the pause between requests is the case.
+        // `FEYNT_WIRED=0` leaves it off, for measuring against.
+        if ProcessInfo.processInfo.environment["FEYNT_WIRED"] != "0" {
+            // The weights plus room for the caches; what does not fit is simply not wired.
+            let ticket = WiredMemoryTicket(
+                size: MLX.Memory.activeMemory + (4 << 30), policy: MLX.WiredSumPolicy())
+            let limit = await ticket.start()
+            wired = ticket
+            AppLog.write(String(format: "wired limit %.1f GB", Double(limit) / 1e9))
+        }
     }
 
     /// The vision half of a multimodal checkpoint, built over the resident text model. A
@@ -304,6 +322,10 @@ actor DFlashEngine: InferenceEngine {
         plain = nil
         stopTokens = []
         visionDirectory = nil
+        if let wired {
+            _ = await wired.end()
+            self.wired = nil
+        }
         if let vision {
             await vision.unload()
             self.vision = nil

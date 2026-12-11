@@ -356,8 +356,6 @@ func run() async -> Int32 {
 
     let client = AgentClient(port: options.port ?? storedPort() ?? 19234)
     await connect(client)
-    // The model loads while the first prompt is typed; a task given up front loads it itself.
-    if !options.printMode { client.preload(model: options.model) }
 
     let screen = Screen(answerOnStdout: options.printMode, timing: options.timing)
     let tools = AgentTools(
@@ -367,8 +365,17 @@ func run() async -> Int32 {
     interrupts.tools = tools
     let model = options.model
     let think = Reasoning(options.think)
+    let replyTokens = 8192
     let session = AgentSession(tools: tools, maxTurns: options.maxTurns, output: screen) { messages, definitions in
-        client.complete(messages: messages, tools: definitions, model: model, reasoning: think.level, maxTokens: 8192)
+        client.complete(
+            messages: messages, tools: definitions, model: model, reasoning: think.level, maxTokens: replyTokens)
+    }
+
+    // The model loads and the system prompt is prefilled while the first prompt is typed;
+    // a task given up front does both itself.
+    if !options.printMode {
+        client.warm(
+            messages: session.messages, tools: AgentTools.definitions, model: options.model, maxTokens: replyTokens)
     }
 
     /// One task; the exit code it stands for.

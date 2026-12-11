@@ -53,15 +53,27 @@ public struct AgentClient: Sendable {
         return (response as? HTTPURLResponse)?.statusCode == 200
     }
 
-    /// Asks the app to start loading the model, without waiting for it: the weights then
-    /// load while the user types. An app too old to know the route answers 404, which
-    /// costs nothing - the first completion loads the model as before.
-    public func preload(model: String?) {
-        var request = URLRequest(url: base.appendingPathComponent("load"))
+    /// Has the app load the model and prefill `messages` and `tools` - the session's system
+    /// prompt and tool definitions - without waiting for it, so both are done while the user
+    /// types: on Qwen4 the prompt and six tools are 1,090 tokens, 1.4 s of the first request.
+    ///
+    /// It is an ordinary completion after a placeholder user message that asks for one word.
+    /// The app snapshots a conversation where its first user message starts, which is the
+    /// prefix every later request of the session shares; a prompt sent before it has
+    /// finished queues behind it and then finds the snapshot. `maxTokens` is the session's
+    /// own limit, not the word's: the app sizes its decoder by it, and a warm-up that asked
+    /// for one token left the first real request to build a larger one, 1.1 s of the 1.4.
+    public func warm(messages: [[String: Any]], tools: [[String: Any]], model: String?, maxTokens: Int) {
+        var body: [String: Any] = [
+            "messages": messages + [["role": "user", "content": "Reply with the one word: ok"]],
+            "tools": tools, "temperature": 0, "max_tokens": maxTokens,
+            "chat_template_kwargs": ["enable_thinking": false],
+        ]
+        if let model { body["model"] = model }
+        var request = URLRequest(url: base.appendingPathComponent("v1/chat/completions"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: model.map { ["model": $0] } ?? [:])
-        request.timeoutInterval = 5
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         session.dataTask(with: request).resume()
     }
 
