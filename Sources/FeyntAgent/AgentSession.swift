@@ -24,7 +24,7 @@ public final class AgentSession {
         case answered
         /// `maxTurns` requests were sent and the model still asked for tools.
         case turnLimit
-        /// The model kept asking for one call whose result does not change.
+        /// The model kept asking for calls it had made, whose results do not change.
         case stuck
     }
 
@@ -44,11 +44,26 @@ public final class AgentSession {
         messages = [["role": "system", "content": Self.systemPrompt(folder: tools.workspace.root.path)]]
     }
 
-    /// How many times in a row one call may run with one result, and how many refusals of
-    /// a further run end the turn. A small model at temperature 0 falls into repeating a
-    /// command: seventeen identical `curl`s in one session, each a paid round.
-    static let sameCallRuns = 3
-    static let sameCallRefusals = 2
+    /// How many calls in a row may each repeat an earlier call of the turn and get the result
+    /// it got then, and how many refusals of a further repeat end the turn. A small model
+    /// at temperature 0 falls into a cycle: seventeen identical `curl`s in one session, or
+    /// an edit, the edit that undoes it and a read of the file, round after round until
+    /// the turn limit. A call that is new, or whose result is, is progress and starts the
+    /// count again: running the tests after each of three different fixes is not a cycle
+    /// even when they fail the same way each time.
+    static let repeatedCalls = 2
+    static let repeatRefusals = 2
+
+    /// What makes two calls the same one: the name, and the arguments with their keys in
+    /// one order. The app parses a call and writes its arguments out again, so the same
+    /// three arguments arrive in a different order from one request to the next, and
+    /// compared as text eleven identical `read_file`s in a row were eleven different calls.
+    static func identity(of call: AgentToolCall) -> String {
+        let arguments = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8)))
+            .flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .fragmentsAllowed]) }
+            .map { String(decoding: $0, as: UTF8.self) }
+        return call.name + "\u{0}" + (arguments ?? call.argumentsJSON)
+    }
 
     /// Whether the network is open is not said here but by the command that needed it: the
     /// user can open it mid-session, and a prompt that changed would cost the cached prefix.
@@ -64,7 +79,8 @@ public final class AgentSession {
         - Make the smallest change that does the task. Use edit_file for a change inside a \
         file; old_text must be copied exactly from the file and be unique in it.
         - After changing code, run the project's tests or build with bash when it has them, \
-        and fix what you broke.
+        and fix what you broke. When they cannot run here, do not look for another way to \
+        check: finish, and say it was not checked.
         - File paths are relative to the folder. Files outside it and credential files \
         cannot be read or written.
         - bash is zsh on macOS and starts in the folder, so no cd is needed. Python is \
@@ -123,7 +139,9 @@ public final class AgentSession {
     public func send(_ text: String) async throws -> (answer: String, ending: Ending) {
         messages.append(["role": "user", "content": text])
         var pending: [AgentToolCall] = []
-        var last: (call: String, result: String, runs: Int)?
+        var made: Set<String> = []
+        var results: Set<String> = []
+        var repeats = 0
         var refusals = 0
         do {
             for _ in 0 ..< maxTurns {
@@ -158,29 +176,26 @@ public final class AgentSession {
                 for call in calls {
                     try Task.checkCancellation()
                     output.toolStarted(call)
-                    let key = call.name + "\u{0}" + call.argumentsJSON
+                    let key = Self.identity(of: call)
                     let outcome: ToolOutcome
-                    if let last, last.call == key, last.runs >= Self.sameCallRuns {
+                    if repeats >= Self.repeatedCalls, made.contains(key) {
                         refusals += 1
                         outcome = ToolOutcome(
-                            text: "Not run: this exact call ran \(last.runs) times in a row with the same result, "
-                                + "and another run will not differ. Do something else, or answer the user "
-                                + "with what you know.",
+                            text: "Not run: your last \(repeats) calls each repeated an earlier call of this turn "
+                                + "and got the same result, and this one repeats a call too. Do something you "
+                                + "have not done yet, or answer the user with what you know.",
                             isError: true, note: "not run again: same call, same result")
                     } else {
                         outcome = await tools.run(call.name, argumentsJSON: call.argumentsJSON)
-                        if let known = last, known.call == key, known.result == outcome.text {
-                            last = (key, outcome.text, known.runs + 1)
-                        } else {
-                            last = (key, outcome.text, 1)
-                        }
+                        made.insert(key)
+                        repeats = results.insert(key + "\u{0}" + outcome.text).inserted ? 0 : repeats + 1
                     }
                     output.toolFinished(call, outcome)
                     messages.append([
                         "role": "tool", "tool_call_id": call.id, "name": call.name, "content": outcome.text,
                     ])
                     pending.removeFirst()
-                    if refusals >= Self.sameCallRefusals {
+                    if refusals >= Self.repeatRefusals {
                         // The calls after it in this reply still get an answer each.
                         for rest in pending {
                             messages.append([
@@ -188,7 +203,7 @@ public final class AgentSession {
                                 "content": "Not run: the turn was stopped.",
                             ])
                         }
-                        return (try await closing("You kept repeating one call whose result did not change."), .stuck)
+                        return (try await closing("You kept repeating calls whose results did not change."), .stuck)
                     }
                 }
             }

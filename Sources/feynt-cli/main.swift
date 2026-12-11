@@ -17,8 +17,8 @@ let usage = """
     Options:
       --auto edits|all      do not ask before edits, or before edits and commands
       --network             let shell commands reach the internet
-      --think [level]       let the model reason before it answers: low, high (the
-                            default) or xhigh
+      --think <level>       how much the model reasons before it acts: off, low (the
+                            default), high or xhigh
       --model <id>          a model other than the one selected in Feynt
       --port <n>            the app's port (default: its setting, else 19234)
       --max-turns <n>       requests per task before giving up (default 40)
@@ -37,7 +37,11 @@ struct Options {
     var printMode = false
     var auto = AutoMode.none
     var network = false
-    var think: String?
+    /// Low, not off. Without reasoning the model took 18 to 32 requests for an edit in a
+    /// project whose tests could not run, trying one check after another; with `low` it
+    /// took 9 to 12 and half the time, and a task whose tests do run went from 8 requests
+    /// to 5. A question answered from two files costs the same either way.
+    var think: String? = "low"
     var model: String?
     var port: Int?
     var maxTurns = 40
@@ -390,7 +394,7 @@ func run() async -> Int32 {
                 if ending == .turnLimit {
                     Terminal.note("\nstopped: \(options.maxTurns) requests without a final answer")
                 } else if ending == .stuck {
-                    Terminal.note("\nstopped: the model kept repeating one call whose result did not change")
+                    Terminal.note("\nstopped: the model kept repeating calls whose results did not change")
                 }
             } catch is CancellationError {
                 Terminal.note("\ninterrupted")

@@ -532,8 +532,62 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(model.requests.count == 6)
         #expect(output.notes.filter { $0.hasPrefix("not run again") }.count == 2)
         let tail = session.messages.suffix(3).map { $0["content"] as? String ?? "" }
-        #expect(tail[0].hasPrefix("Not run: this exact call ran 3 times"))
-        #expect(tail[1].hasPrefix("[feynt] You kept repeating one call") && tail[2] == "a.txt holds x.")
+        #expect(tail[0].hasPrefix("Not run: your last 2 calls each repeated an earlier call"))
+        #expect(tail[1].hasPrefix("[feynt] You kept repeating calls") && tail[2] == "a.txt holds x.")
+    }
+
+    @Test func argumentsInAnotherOrderAreTheSameCall() async throws {
+        try write("a.txt", "x\n")
+        let orders = [
+            #"{"path":"a.txt","offset":1,"limit":5}"#, #"{"limit":5,"path":"a.txt","offset":1}"#,
+            #"{"offset":1,"limit":5,"path":"a.txt"}"#, #"{"limit":5,"offset":1,"path":"a.txt"}"#,
+            #"{"path":"a.txt","limit":5,"offset":1}"#,
+        ]
+        let model = ScriptedModel(
+            orders.map { ("", [AgentToolCall(id: "c", name: "read_file", argumentsJSON: $0)]) } + [("x", [])])
+        let (tools, _) = tools()
+        let output = SilentOutput()
+        let session = AgentSession(tools: tools, maxTurns: 12, output: output, complete: model.complete)
+        let (_, ending) = try await session.send("loop")
+        #expect(ending == .stuck)
+        #expect(output.notes.filter { $0.hasPrefix("not run again") }.count == 2)
+    }
+
+    @Test func aCycleOfSeveralCallsIsStopped() async throws {
+        try write("a.txt", "one\n")
+        let there = AgentToolCall(id: "e", name: "edit_file", argumentsJSON: json(["path": "a.txt", "old_text": "one", "new_text": "two"]))
+        let back = AgentToolCall(id: "f", name: "edit_file", argumentsJSON: json(["path": "a.txt", "old_text": "two", "new_text": "one"]))
+        let look = AgentToolCall(id: "r", name: "read_file", argumentsJSON: json(["path": "a.txt"]))
+        let round: [(String, [AgentToolCall])] = [("", [there]), ("", [back]), ("", [look])]
+        let model = ScriptedModel(round + round + [round[0]] + [("Left as it was.", [])])
+        let (tools, _) = tools(Array(repeating: .yes, count: 8))
+        let output = SilentOutput()
+        let session = AgentSession(tools: tools, maxTurns: 30, output: output, complete: model.complete)
+        let (answer, ending) = try await session.send("tidy")
+        // The first round is new; the second repeats it call for call, and after two such
+        // repeats the third call of it and the first of the next round are refused.
+        #expect(ending == .stuck && answer == "Left as it was.")
+        #expect(model.requests.count == 8)
+        #expect(output.notes.filter { $0.hasPrefix("not run again") }.count == 2)
+        #expect(read("a.txt") == "one\n")
+    }
+
+    @Test func repeatedChecksBetweenNewCallsAreNotACycle() async throws {
+        try write("a.txt", "one\n")
+        let look = AgentToolCall(id: "r", name: "read_file", argumentsJSON: json(["path": "a.txt"]))
+        let list = AgentToolCall(id: "l", name: "list_files", argumentsJSON: "{}")
+        // The same two checks after each of three different searches: every round has a new call.
+        var script: [(String, [AgentToolCall])] = []
+        for pattern in ["one", "two", "three"] {
+            script.append(("", [AgentToolCall(id: "g", name: "grep", argumentsJSON: json(["pattern": pattern]))]))
+            script.append(("", [look]))
+            script.append(("", [list]))
+        }
+        let model = ScriptedModel(script + [("done", [])])
+        let (tools, _) = tools()
+        let session = AgentSession(tools: tools, maxTurns: 30, output: SilentOutput(), complete: model.complete)
+        let (answer, ending) = try await session.send("check")
+        #expect(answer == "done" && ending == .answered)
     }
 
     @Test func aCallWhoseResultChangesIsNotALoop() async throws {
