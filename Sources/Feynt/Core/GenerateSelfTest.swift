@@ -30,11 +30,17 @@ private var probeTools: [[String: any Sendable]]? {
 }
 
 @MainActor func generateOnce(spec: ModelSpec, prompt: String) async {
-    if let index = CommandLine.arguments.firstIndex(of: "--stream"),
-        CommandLine.arguments.count > index + 1, let slots = Int(CommandLine.arguments[index + 1])
-    {
+    if let index = CommandLine.arguments.firstIndex(of: "--stream") {
+        guard CommandLine.arguments.count > index + 1,
+            let slots = Int(CommandLine.arguments[index + 1]), slots > 0
+        else {
+            print("--stream requires a positive expert slot count")
+            exit(2)
+        }
         let maxTokens = CommandLine.arguments.firstIndex(of: "--max-tokens")
-            .flatMap { Int(CommandLine.arguments[$0 + 1]) } ?? 64
+            .flatMap { index in
+                CommandLine.arguments.count > index + 1 ? Int(CommandLine.arguments[index + 1]) : nil
+            } ?? 64
         await streamSelfTest(spec: spec, prompt: prompt, slots: slots, maxTokens: maxTokens)
         return
     }

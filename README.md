@@ -356,7 +356,9 @@ commit, the bytes as they arrive and the reason if it stops. Model ids are `qwen
 ./release.sh 0.4.4           # signed DMG, notarised, ticket attached
 ```
 
-macOS 14+ and Xcode 16+. Dependencies are fetched from the network, including
+macOS 14+ on Apple Silicon. The resolved MLX dependency requires Swift tools 6.3
+with experimental C generation support. The app and embedded product were verified
+with Xcode 27.2 and Swift 6.4.2. Dependencies are fetched from the network, including
 [DFlashKit](https://github.com/random1st/dflash-swift) and a fork of `mlx-swift-lm` with the
 two patches the drafter needs: hidden states tapped from several layers, and rollback of the
 recurrent state after a partial accept.

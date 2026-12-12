@@ -135,6 +135,7 @@ final class HTTPServer {
     }
 
     var isRunning: Bool { listener != nil }
+    var listeningPort: UInt16? { listener?.port?.rawValue }
 
     func start(port: UInt16) throws {
         stop()

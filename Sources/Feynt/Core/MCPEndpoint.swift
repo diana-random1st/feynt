@@ -275,7 +275,7 @@ extension APIServer {
                     let loaded = engine.loadedModels.contains { $0.id == spec.id }
                     return [
                         "id": spec.id, "title": spec.title, "repo": spec.repo,
-                        "downloaded": ModelResolver.isPresent(spec),
+                        "downloaded": engine.isInstalled(spec),
                         "loaded": loaded,
                         // `activeModel` outlives an unload - the controller keeps it as the
                         // model to come back to - so on its own it would call a model active

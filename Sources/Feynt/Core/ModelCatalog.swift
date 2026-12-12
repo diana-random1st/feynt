@@ -194,8 +194,11 @@ enum ModelCatalog {
 
 /// Finds a repo on disk before deciding anything needs downloading.
 enum ModelResolver {
+    static let downloadStatusFile = ".feynt-download"
+    static let completeDownload = Data("complete".utf8)
+
     /// A directory counts as an installed model when it has a config and at least one
-    /// weight shard with bytes in it.
+    /// nonempty weight shard and no incomplete download.
     ///
     /// The size test is the whole point. A download that died left `model.safetensors` at
     /// zero length, this returned true, and the app decided the model was installed - so it
@@ -208,6 +211,16 @@ enum ModelResolver {
             || fm.fileExists(atPath: directory.appending(path: "adapter_config.json").path)
         else { return false }
         guard let entries = try? fm.contentsOfDirectory(atPath: directory.path) else { return false }
+        if entries.contains(downloadStatusFile) {
+            let status = try? Data(contentsOf: directory.appending(path: downloadStatusFile))
+            guard status == completeDownload else { return false }
+        } else {
+            // Older downloads left an unpromoted .part file after a shard failed.
+            let names = Set(entries)
+            guard !entries.contains(where: { name in
+                name.hasSuffix(".safetensors.part") && !names.contains(String(name.dropLast(".part".count)))
+            }) else { return false }
+        }
         return entries.contains { name in
             guard name.hasSuffix(".safetensors") else { return false }
             let size = (try? fm.attributesOfItem(atPath: directory.appending(path: name).path)[.size]) as? Int64

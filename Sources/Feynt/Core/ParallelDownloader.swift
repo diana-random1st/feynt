@@ -119,12 +119,12 @@ actor ParallelDownloader {
             // anything that just looks for the name.
             let partial = destination.appendingPathExtension("part")
             try? manager.removeItem(at: partial)
-            try await fetch(repo: repo, revision: revision, file: file, to: partial) { written in
-                onBytes(before + written)
-            }
+            let written = try await fetch(
+                repo: repo, revision: revision, file: file, to: partial
+            ) { onBytes(before + $0) }
             try? manager.removeItem(at: destination)
             try manager.moveItem(at: partial, to: destination)
-            done += file.bytes
+            done += written
             onBytes(done)
         }
     }
@@ -132,7 +132,7 @@ actor ParallelDownloader {
     private func fetch(
         repo: String, revision: String, file: RemoteFile, to destination: URL,
         onBytes: @Sendable @escaping (Int64) -> Void
-    ) async throws {
+    ) async throws -> Int64 {
         let manager = FileManager.default
         try manager.createDirectory(
             at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -146,8 +146,8 @@ actor ParallelDownloader {
         // disk. So an unknown size is fetched whole, in one request, which is slower and
         // correct; the fast path stays for everything the listing did describe.
         guard file.bytes > 0 else {
-            try await fetchWhole(url: url, path: file.path, to: destination, onBytes: onBytes)
-            return
+            return try await fetchWhole(
+                url: url, path: file.path, to: destination, onBytes: onBytes)
         }
 
         let ranges = Self.ranges(of: Int(file.bytes))
@@ -160,12 +160,18 @@ actor ParallelDownloader {
         // that insists on 206 fails on the second chunk and writes nothing at all. So: ask
         // for the first slice, look at what came back, and only fan out if slicing worked.
         let (head, headCode) = try await request(url: url, range: ranges[0], path: file.path)
-        guard headCode == 206 else {
-            guard headCode == 200 else { throw Failure.badStatus(file.path, headCode) }
+        guard headCode == 200 || headCode == 206 else {
+            throw Failure.badStatus(file.path, headCode)
+        }
+        let expected = headCode == 206 ? ranges[0].count : Int(file.bytes)
+        guard head.count == expected else {
+            throw Failure.shortRead(file.path, expected: expected, got: head.count)
+        }
+        if headCode == 200 {
             // Ranges were ignored; this is the entire file.
             try head.write(to: destination)
-            onBytes(Int64(head.count))
-            return
+            onBytes(file.bytes)
+            return file.bytes
         }
         try Self.write(head, to: destination, at: ranges[0].lowerBound)
         await progress.add(Int64(head.count))
@@ -191,6 +197,7 @@ actor ParallelDownloader {
             }
             try await group.waitForAll()
         }
+        return file.bytes
     }
 
     /// One ranged request, retried on a dropped connection: an hour into a download that
@@ -235,14 +242,16 @@ actor ParallelDownloader {
     private func fetchWhole(
         url: URL, path: String, to destination: URL,
         onBytes: @Sendable @escaping (Int64) -> Void
-    ) async throws {
+    ) async throws -> Int64 {
         var request = URLRequest(url: url)
         authorize(&request)
         let (data, response) = try await session.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else { throw Failure.badStatus(path, code) }
         try data.write(to: destination)
-        onBytes(Int64(data.count))
+        let written = Int64(data.count)
+        onBytes(written)
+        return written
     }
 
     /// The token rides only to the configured endpoint. A redirect to the CDN is a

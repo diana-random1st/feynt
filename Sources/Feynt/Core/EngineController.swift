@@ -49,6 +49,7 @@ final class EngineController: ObservableObject {
     /// nobody holding a reference to unload it.
     private var loads: [String: Task<Void, Never>] = [:]
     private let makeEngine: (ModelSpec) -> any InferenceEngine
+    private let installedLocation: (ModelSpec) -> URL?
     private let settings: AppSettings
     private var idleTimer: Timer?
     private var modeWatch: AnyCancellable?
@@ -57,9 +58,13 @@ final class EngineController: ObservableObject {
     /// down when they are not, so a client never talks to an engine that cannot answer.
     weak var lifecycle: EngineLifecycleObserver?
 
-    init(makeEngine: @escaping (ModelSpec) -> any InferenceEngine, settings: AppSettings) {
+    init(
+        makeEngine: @escaping (ModelSpec) -> any InferenceEngine, settings: AppSettings,
+        installedLocation: @escaping (ModelSpec) -> URL? = ModelResolver.installedLocation(for:)
+    ) {
         self.makeEngine = makeEngine
         self.settings = settings
+        self.installedLocation = installedLocation
         startIdleTimer()
         // One place reacts to the setting, whichever surface changed it.
         modeWatch = settings.$lowMemoryMode.dropFirst().removeDuplicates().sink { [weak self] _ in
@@ -68,6 +73,10 @@ final class EngineController: ObservableObject {
     }
 
     // MARK: - Lifecycle
+
+    func isInstalled(_ spec: ModelSpec) -> Bool {
+        installedLocation(spec) != nil
+    }
 
     /// Loads a model or, when it is already resident, just makes it the active one. The
     /// selection in settings follows from here so every surface that switches - chat, model
@@ -89,7 +98,7 @@ final class EngineController: ObservableObject {
     }
 
     private func performLoad(_ spec: ModelSpec) async {
-        guard let modelDirectory = ModelResolver.installedLocation(for: spec) else {
+        guard let modelDirectory = installedLocation(spec) else {
             state = .failed("\(spec.title) is not on disk")
             return
         }
@@ -100,8 +109,7 @@ final class EngineController: ObservableObject {
         // `FEYNT_PLAIN=1` loads without it for a measuring run: greedy speculation has to
         // produce exactly the plain decode's text, and that is the check it makes possible.
         let plainOnly = ProcessInfo.processInfo.environment["FEYNT_PLAIN"] == "1"
-        let drafterDirectory =
-            plainOnly ? nil : spec.drafter.flatMap(ModelResolver.installedLocation(for:))
+        let drafterDirectory = plainOnly ? nil : spec.drafter.flatMap(installedLocation)
         let engine = makeEngine(spec)
         do {
             try await engine.load(modelDirectory: modelDirectory, drafterDirectory: drafterDirectory)

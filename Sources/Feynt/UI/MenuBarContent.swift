@@ -43,7 +43,7 @@ struct MenuBarContent: View {
 
         Divider()
 
-        Text(api.isRunning ? "Port \(settings.port)" : "Port \(settings.port) — server stopped")
+        Text(api.isRunning ? "Port \(api.servicePort)" : "Port \(api.servicePort) — server stopped")
 
         Button("Copy URL") { Pasteboard.copy(api.baseURL) }
 

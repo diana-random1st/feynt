@@ -122,7 +122,7 @@ struct SettingsView: View {
         .padding(4)
     }
 
-    private var root: String { "http://127.0.0.1:\(settings.port)" }
+    var root: String { api.origin }
 
     private func endpoint(_ title: String, _ url: String) -> some View {
         HStack {

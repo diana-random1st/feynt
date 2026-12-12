@@ -8,7 +8,7 @@ final class AppSettings: ObservableObject {
     static let idleNever = 0
     static let idleChoices = [60, 300, 900, 1800, 3600, idleNever]
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     @Published var port: Int { didSet { defaults.set(port, forKey: "port") } }
     @Published var idleTimeout: Int { didSet { defaults.set(idleTimeout, forKey: "idleTimeout") } }
@@ -33,7 +33,8 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(checkForUpdates, forKey: "checkForUpdates") }
     }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         port = (defaults.object(forKey: "port") as? Int) ?? 19234
         idleTimeout = (defaults.object(forKey: "idleTimeout") as? Int) ?? 300
         thinkingByDefault = defaults.bool(forKey: "thinkingByDefault")

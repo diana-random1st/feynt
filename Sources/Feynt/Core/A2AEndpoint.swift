@@ -82,7 +82,7 @@ extension APIServer {
                 + "second opinions; slower and less capable than a frontier model.",
             "supportedInterfaces": [
                 [
-                    "url": "http://127.0.0.1:\(settings.port)/a2a",
+                    "url": origin + "/a2a",
                     "protocolBinding": "JSONRPC",
                     "protocolVersion": "1.0",
                 ]

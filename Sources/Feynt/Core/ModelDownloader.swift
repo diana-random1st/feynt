@@ -3,11 +3,7 @@ import HuggingFace
 import MLXHuggingFace
 import MLXLMCommon
 
-/// Downloads a catalog repo using mlx-swift-lm's own Hugging Face client.
-///
-/// Its snapshot download already reports `Progress` and understands the repo layout, so the
-/// app does not reimplement file listing or resume. Downloads land under the app's models
-/// root; the resolved directory is remembered so the resolver finds it on the next launch.
+/// Lists a catalog repository through Hugging Face and downloads its artifacts in parallel.
 @MainActor
 final class ModelDownloader: ObservableObject {
     @Published private(set) var isDownloading = false
@@ -126,6 +122,9 @@ final class ModelDownloader: ObservableObject {
         // every other model on disk here looks like.
         let destination = Paths.modelsRoot.appending(
             path: spec.directoryName, directoryHint: .isDirectory)
+        let marker = destination.appending(path: ModelResolver.downloadStatusFile)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try Data().write(to: marker, options: .atomic)
         // What the listing said, before a byte moves. When a download comes back empty on
         // someone else's machine, this line is the difference between a diagnosis and a
         // guess: it says whether the repository was even described.
@@ -161,6 +160,7 @@ final class ModelDownloader: ObservableObject {
                 "\(Paths.formatBytes(done)) of \(Paths.formatBytes(totalBytes)) · "
                     + "\(Paths.formatBytes(Int64(rate)))/s · \(remainingText(remaining)) left")
         }
+        try ModelResolver.completeDownload.write(to: marker, options: .atomic)
         return destination
     }
 

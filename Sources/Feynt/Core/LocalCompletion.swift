@@ -52,7 +52,7 @@ extension APIServer {
         guard let spec = resolveModel(name) else {
             throw LocalCompletionError.unknownModel(name ?? "")
         }
-        guard ModelResolver.isPresent(spec) else { throw LocalCompletionError.notDownloaded(spec) }
+        guard engine.isInstalled(spec) else { throw LocalCompletionError.notDownloaded(spec) }
         return spec
     }
 
@@ -71,11 +71,15 @@ extension APIServer {
         defer { Task { await gate.release() } }
         try Task.checkCancellation()
         guard await engine.ensureLoaded(spec) else { throw LocalCompletionError.loadFailed(spec) }
-        return try await Self.runToolLoop(
+        var stats: GenerationStats?
+        defer { engine.generationFinished(stats) }
+        let result = try await Self.runToolLoop(
             turns: turns, spec: spec, maxTokens: maxTokens, tools: tools,
             responseFormat: responseFormat,
             generate: { [engine] turns, options in try await engine.generate(turns: turns, options: options) },
             onText: onText, onToolUse: onToolUse)
+        stats = result.stats
+        return result
     }
 
     /// What a model says instead of guessing, and what the MCP result reports as

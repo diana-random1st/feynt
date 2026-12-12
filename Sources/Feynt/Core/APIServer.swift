@@ -68,7 +68,8 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
     let gate = GenerationGate()
     /// Tasks and conversations of the A2A endpoint; see `A2AEndpoint.swift`.
     let a2a = A2ARegistry()
-    unowned let engine: EngineController
+    // In-flight requests can outlive the host that started the listener.
+    let engine: EngineController
     let settings: AppSettings
     /// MCP servers whose tools the agent endpoints may offer: the trusted ones only.
     let mcp: MCPServers
@@ -79,7 +80,10 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
         self.mcp = mcp
     }
 
-    var baseURL: String { "http://127.0.0.1:\(settings.port)/v1" }
+    var listeningPort: UInt16? { http?.listeningPort }
+    var servicePort: Int { listeningPort.map(Int.init) ?? settings.port }
+    var origin: String { "http://127.0.0.1:\(servicePort)" }
+    var baseURL: String { origin + "/v1" }
 
     func start() {
         guard !isRunning else { return }
@@ -200,7 +204,7 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
 
     private func modelsPayload() -> [String: Any] {
         let created = Int(Date().timeIntervalSince1970)
-        let ids = ["local"] + ModelCatalog.all.filter(ModelResolver.isPresent).map(\.repo)
+        let ids = ["local"] + ModelCatalog.all.filter(engine.isInstalled).map(\.repo)
         return [
             "object": "list",
             "data": ids.map {
@@ -245,7 +249,7 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
                 ])
             return
         }
-        guard ModelResolver.isPresent(spec) else {
+        guard engine.isInstalled(spec) else {
             responder.sendJSON(
                 status: 404,
                 object: [
