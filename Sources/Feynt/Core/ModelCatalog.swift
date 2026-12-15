@@ -5,7 +5,8 @@ import Foundation
 /// Two tiers, which is what an agent needs: one strong model for the work itself, and
 /// small fast ones for what it hands off - summarise, extract, classify. Every entry was
 /// measured against its own plain decode, warm, and keeps a drafter only if speculation
-/// speeds it up; today none of them does (the reasons are on each entry).
+/// speeds it up; today only Qwen4 does, with its own MTP head (the reasons are on each
+/// entry).
 ///
 /// Dropped on 2026-12-07: Qwen3.6-35B-A3B Uncensored, and Qwen3.8-27B in its three rows
 /// (DFlash 2, NVIDIA's 4B draft, harness-hub's pi adapter), which were one 16 GB copy of
@@ -23,6 +24,9 @@ enum DrafterKind: Hashable {
     case dflash
     /// A complete model drafting one token per forward (``ExternalDraftGenerator``).
     case external
+    /// The model's own MTP head, drafting the next token inside the Metal decoder's rounds
+    /// (``CachedPlainGenerator``).
+    case mtpHead
 }
 
 struct ModelSpec: Identifiable, Hashable {
@@ -37,6 +41,9 @@ struct ModelSpec: Identifiable, Hashable {
     /// today has earned its drafter on the numbers.
     let drafterRepo: String?
     let drafterApproximateBytes: Int64
+    /// The files of `drafterRepo` that are the drafter, when it is a part of a larger
+    /// repository; `nil` for the whole root.
+    var drafterFiles: [String]? = nil
     /// Most tokens a request may hold, prompt and reply together; `nil` for no cap beyond
     /// the model's own. Set where a model is chosen for its memory footprint, since the KV
     /// cache and the prefill grow with the context and would otherwise spend the saving.
@@ -52,15 +59,19 @@ struct ModelSpec: Identifiable, Hashable {
     /// Runs in the low-memory mode (experts streamed from the SSD by ``StreamingMoEEngine``)
     /// when that is switched on. Only the 35B-A3B: the runtime is written for its shape.
     var lowMemory: Bool = false
+    /// The only files of the repository's root to download; `nil` for all of them.
+    var files: [String]? = nil
+    /// The folder on disk when it is not named after the repository.
+    var directory: String? = nil
 
     var directoryName: String {
-        repo.split(separator: "/").last.map(String.init) ?? repo
+        directory ?? repo.split(separator: "/").last.map(String.init) ?? repo
     }
 
     /// The drafter as its own downloadable spec, or `nil` for a model that runs plain.
     var drafter: ModelSpec? {
         guard let drafterRepo else { return nil }
-        return ModelSpec(
+        var spec = ModelSpec(
             id: "\(id).drafter",
             title: "Drafter for \(title)",
             subtitle: "speculative drafter",
@@ -68,6 +79,12 @@ struct ModelSpec: Identifiable, Hashable {
             approximateBytes: drafterApproximateBytes,
             drafterRepo: drafterRepo,
             drafterApproximateBytes: drafterApproximateBytes)
+        if let drafterFiles {
+            spec.files = drafterFiles
+            // A part of a repository is not the model the repository's name promises.
+            spec.directory = "\(spec.directoryName)-drafter"
+        }
+        return spec
     }
 
     /// The adapter as its own downloadable spec, or `nil` for a model without one.
@@ -163,7 +180,18 @@ enum ModelCatalog {
     /// at 8 bits, which a 3B-active MoE reads in full per token. Measured on an M3 Max on
     /// the stock weights, the same prompt: 4-bit 113 tok/s, oQ4e 69, oQ4e with MTP 80.
     ///
-    /// No drafter. RadixArk's DFlash 2 drafter for Qwen4 runs here (the fork's Qwen4
+    /// The drafter is the stock model's own MTP head, taken alone from Unsloth's 4-bit
+    /// conversion of the stock weights (544 MB; it is the only conversion that ships the
+    /// head beside plain 4-bit weights). The Metal decoder runs it after each step and
+    /// verifies its draft in the same round as the known token, so the reply is the plain
+    /// decode's token for token. On these ablated weights through the app, counter-ordered
+    /// on an M3 Max: English and Russian prose and new code +13-17% over single steps at
+    /// 300 tokens, with 71-83% of the drafts kept; recorded agent turns +6.5% over the
+    /// context's rounds alone. Where its drafts miss the rounds rest: a Russian plan that
+    /// keeps half of them runs 2-3% slower, a Chinese reply that keeps few 4-7% slower over
+    /// its first 200 tokens and 2% over 1,200. `FEYNT_METAL_HEAD=0` switches it off.
+    ///
+    /// Not a DFlash drafter. RadixArk's DFlash 2 drafter for Qwen4 runs here (the fork's Qwen4
     /// answers the tap and capture keys), and loses: 400 tokens on an M3 Max, plain against
     /// speculative, prose 115 / 86 tok/s at 1.0 accepted per round, agent 103 / 84 at
     /// 1.47, a 25k-token prompt 99 / 84 at 1.58; only long code gains, 131 at 2.86 against
@@ -176,9 +204,11 @@ enum ModelCatalog {
         subtitle: "MoE, uncensored, the default",
         repo: "Chungulus/Qwen4-35B-A3B-Uncensored-MLX-4bit",
         approximateBytes: 33_850_000_000,
-        drafterRepo: nil,
-        drafterApproximateBytes: 0,
-        bestFor: "the default: code, agent work, long context; uncensored")
+        drafterRepo: "unsloth/Qwen4-35B-A3B-MLX-4bit",
+        drafterApproximateBytes: 544_000_000,
+        drafterFiles: ["config.json", "model-mtp.safetensors"],
+        bestFor: "the default: code, agent work, long context; uncensored",
+        drafterKind: .mtpHead)
 
     static let defaultModel = qwen4Uncensored
 

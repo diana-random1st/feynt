@@ -62,7 +62,7 @@ actor DFlashEngine: InferenceEngine {
 
     var isLoaded: Bool { context != nil }
     /// A drafter can be present but unusable, so this reports whether the loop is really wired.
-    var isSpeculative: Bool { generator != nil || external != nil }
+    var isSpeculative: Bool { generator != nil || external != nil || plain?.hasHead == true }
 
     // MARK: - Loading
 
@@ -92,17 +92,26 @@ actor DFlashEngine: InferenceEngine {
         await fallback.adopt(context: loaded)
         // A snapshot is only valid for the model it was taken from.
         prefixCache = PrefixCache(slots: 4, byteLimit: 12 << 30)
+        var head: (any MTPDrafterModel)?
+        var headTokens = [Int]()
         switch drafterKind {
         case .dflash:
             generator = Self.makeGenerator(
                 context: loaded, drafterDirectory: drafterDirectory, prefixCache: prefixCache)
         case .external:
             external = Self.makeExternal(context: loaded, drafterDirectory: drafterDirectory)
+        case .mtpHead:
+            head = await loadHead(directory: drafterDirectory)
+            if head != nil {
+                headTokens = Self.cyrillicTokens(loaded.tokenizer)
+                AppLog.write("the MTP head drafts over \(headTokens.count) Cyrillic tokens besides the commonest")
+            }
         }
         // Eight slots, not the DFlash loop's four: a request leaves up to three entries, and an
         // agent and a chat at once should not evict each other's.
         plain = CachedPlainGenerator(
-            model: loaded.model, prefixCache: PrefixCache(slots: 8, byteLimit: 12 << 30))
+            model: loaded.model, prefixCache: PrefixCache(slots: 8, byteLimit: 12 << 30),
+            drafter: head, draftExtraTokens: headTokens)
         // After the drafter: both loops swap the target's layers for the small-M kernel,
         // and a swap after the adapter would replace the adapted layers and drop it.
         if let adapterDirectory {
@@ -278,6 +287,67 @@ actor DFlashEngine: InferenceEngine {
     }
 
     /// Never fatal, like ``makeGenerator``: without its draft the model still answers.
+    /// The model's MTP head, for the rounds of ``CachedPlainGenerator``. Never fatal: without
+    /// it the rounds run on the prompt's guesses alone.
+    private func loadHead(directory: URL?) async -> (any MTPDrafterModel)? {
+        guard let directory else { return nil }
+        guard ModelResolver.isInstalled(directory) else {
+            AppLog.write("MTP head skipped: no weights at \(directory.path)")
+            return nil
+        }
+        do {
+            let started = Date()
+            // The head has no tokenizer of its own, and the factory asks for none.
+            let head = try await MTPDrafterModelFactory.shared.load(
+                from: directory, using: CompatTokenizerLoader())
+            AppLog.write(String(
+                format: "loaded MTP head %@ in %.1fs", directory.lastPathComponent,
+                Date().timeIntervalSince(started)))
+            return head.model
+        } catch {
+            AppLog.write("MTP head unsupported (\(error.localizedDescription)); rounds without its drafts")
+            return nil
+        }
+    }
+
+    /// The tokens with a Cyrillic letter. The head drafts over the 65,536 lowest ids, which
+    /// hold the commonest tokens of English and of code and almost none of Russian: of
+    /// Qwen4's 18,580 tokens with a Cyrillic letter 18,229 lie above them, and a token the
+    /// head has no row for is a draft it cannot make. Each row more is one more to multiply
+    /// a draft, so this is the script the app's user writes in, not every script.
+    private static func cyrillicTokens(_ tokenizer: any MLXLMCommon.Tokenizer) -> [Int] {
+        var tokens = [Int]()
+        var id = 0
+        while let token = tokenizer.convertIdToToken(id) {
+            if spellsCyrillic(token) { tokens.append(id) }
+            id += 1
+        }
+        return tokens
+    }
+
+    /// Whether a vocabulary entry holds a letter of U+0400 to U+052F. A byte-level vocabulary
+    /// names a token by its UTF-8 bytes, one scalar a byte (a printable Latin-1 byte is itself,
+    /// 0x80 to 0xA0 are U+0122 to U+0142 and 0xAD is U+0143), so there a letter is a lead byte
+    /// 0xD0 to 0xD4 and its continuation; a vocabulary of plain text names it by the letter.
+    static func spellsCyrillic(_ token: String) -> Bool {
+        var lead: UInt32?
+        for scalar in token.unicodeScalars {
+            let value = scalar.value
+            if (0x400 ... 0x52F).contains(value) { return true }
+            if let lead {
+                let byte: UInt32? = switch value {
+                case 0xA1 ... 0xAC, 0xAE ... 0xBF: value
+                case 0x122 ... 0x142: value - 0x122 + 0x80
+                case 0x143: 0xAD
+                default: nil
+                }
+                if let byte, lead < 0xD4 || byte <= 0xAF { return true }
+            }
+            lead = (0xD0 ... 0xD4).contains(value) ? value : nil
+        }
+        return false
+    }
+
     private static func makeExternal(context: ModelContext, drafterDirectory: URL?) -> ExternalDraftGenerator? {
         guard let drafterDirectory, ModelResolver.isInstalled(drafterDirectory) else {
             AppLog.write("external draft skipped: none on disk; speculation off")
@@ -513,6 +583,7 @@ actor DFlashEngine: InferenceEngine {
                     // line is how a client that busts it gets noticed.
                     let metal = statistics.metal.map {
                         " on Metal, rounds \($0.kept)/\($0.pairs) kept, \($0.single) single"
+                            + ($0.drafts > 0 ? ", the head's \($0.draftsKept)/\($0.drafts)" : "")
                     } ?? ""
                     AppLog.write(String(
                         format: "plain: prompt %d, cached %d (root %@, last %@), prefill %.1fs, %d tokens at %.1f tok/s%@",

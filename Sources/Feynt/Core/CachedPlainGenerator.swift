@@ -30,6 +30,13 @@ import MLXLMCommon
 /// same tokens and caches as mlx. On repeated text it verifies a guess from the whole
 /// prompt alongside the known token. `FEYNT_METAL_ROUNDS=0` keeps single steps on Metal,
 /// and `FEYNT_METAL_DECODE=0` decodes the same way on mlx.
+///
+/// With the model's MTP head the decoder also verifies the head's draft of the next token
+/// where the prompt has no guess. The head reads what the target computed for every token,
+/// so its state follows the caches: through each prefill, into every snapshot beside the
+/// target's, and through the reply. A reply mlx decodes - a sampled one - leaves the head
+/// behind, and that conversation goes on without its drafts until it misses the cache.
+/// `FEYNT_METAL_HEAD=0` keeps the rounds on the prompt's guesses alone.
 final class CachedPlainGenerator: @unchecked Sendable {
     struct Statistics {
         var tokens = 0
@@ -50,6 +57,28 @@ final class CachedPlainGenerator: @unchecked Sendable {
         ProcessInfo.processInfo.environment["FEYNT_METAL_DECODE"] != "0"
     private static let roundsEnabled =
         ProcessInfo.processInfo.environment["FEYNT_METAL_ROUNDS"] != "0"
+    /// Off with `FEYNT_METAL_HEAD=0`: the A/B switch against rounds without the head's drafts.
+    private static let headEnabled =
+        ProcessInfo.processInfo.environment["FEYNT_METAL_HEAD"] != "0"
+    /// The model's MTP head and the tokens it drafts over besides the commonest, or nil.
+    private let drafter: (any MTPDrafterModel)?
+    private let draftExtraTokens: [Int]
+    /// The head when no switch turns off what runs it: rounds on the Metal decoder.
+    private var activeDrafter: (any MTPDrafterModel)? {
+        Self.metalEnabled && Self.roundsEnabled && Self.headEnabled ? drafter : nil
+    }
+    /// Whether the model came with its MTP head and no switch turns it off; whether the
+    /// decoder can run it is known with the first request.
+    var hasHead: Bool { activeDrafter != nil }
+    /// How the rounds on the head's drafts have gone up to a snapshot of the conversation's
+    /// own, beside the snapshot's tokens, oldest first: a conversation whose replies the
+    /// head does not draft keeps its rounds resting from one turn to the next, from
+    /// whichever of its snapshots the next turn starts, instead of paying for the same
+    /// misses at the start of each. Another conversation starts afresh.
+    private var headRounds = [(tokens: [Int], rounds: Qwen4ExpDraftRounds)]()
+    /// Twice the snapshots the prefix cache keeps: an entry outlives its snapshot by a
+    /// few turns at most.
+    private static let headRoundsLimit = 16
     // A disconnected client can leave its worker draining while the next request starts.
     private let generationLock = NSRecursiveLock()
     // Separate from `generationLock` so `clear()` from another thread (such as `unload()`) flags
@@ -66,9 +95,14 @@ final class CachedPlainGenerator: @unchecked Sendable {
     private var metalChecked = false
     private var metalStorage: Qwen4ExpMetalGreedyDecoder?
 
-    init(model: any LanguageModel, prefixCache: PrefixCache) {
+    init(
+        model: any LanguageModel, prefixCache: PrefixCache,
+        drafter: (any MTPDrafterModel)? = nil, draftExtraTokens: [Int] = []
+    ) {
         self.model = model
         self.prefixCache = prefixCache
+        self.drafter = drafter
+        self.draftExtraTokens = draftExtraTokens
     }
 
     func clear() {
@@ -120,6 +154,7 @@ final class CachedPlainGenerator: @unchecked Sendable {
     private func clearCaches() {
         prefixCache.clear()
         rootCache.clear()
+        headRounds.removeAll()
         metalStorage?.clear()
     }
 
@@ -128,9 +163,21 @@ final class CachedPlainGenerator: @unchecked Sendable {
     private var metalDecoder: Qwen4ExpMetalGreedyDecoder? {
         if !metalChecked {
             metalChecked = true
-            metalStorage = Qwen4ExpMetalGreedyDecoder(model: model)
-            if metalStorage != nil {
-                AppLog.write("plain: greedy decode on \(Self.metalEnabled ? "Metal" : "mlx (FEYNT_METAL_DECODE=0)")")
+            metalStorage = Qwen4ExpMetalGreedyDecoder(
+                model: model, drafter: activeDrafter, draftExtraTokens: draftExtraTokens)
+            if let metal = metalStorage {
+                let head =
+                    drafter == nil
+                    ? ""
+                    : metal.drafts
+                        ? ", with the MTP head's drafts"
+                        : activeDrafter != nil
+                            ? ", the MTP head does not run on the decoder"
+                            : Self.headEnabled
+                                ? ", without the MTP head, which drafts for Metal's rounds"
+                                : ", without the MTP head (FEYNT_METAL_HEAD=0)"
+                AppLog.write(
+                    "plain: greedy decode on \(Self.metalEnabled ? "Metal" : "mlx (FEYNT_METAL_DECODE=0)")\(head)")
             }
         }
         return metalStorage
@@ -166,20 +213,69 @@ final class CachedPlainGenerator: @unchecked Sendable {
         guard !cancelled() else { return statistics }
         var cache: [KVCache]
         var prefilled = 0
+        // The decoder when it drafts with the head, and the head's state while it continues
+        // `cache`: from a snapshot taken with it or from empty caches, and until something
+        // is read into the cache that the head does not follow.
+        let heading = metalDecoder.flatMap { $0.drafts ? $0 : nil }
+        var head: Qwen4ExpDraftState?
 
         // A conversation's own entries start at or past its root, so the root is only asked
         // when they miss - each hit copies the caches.
-        if let restored = prefixCache.lookup(prompt: prompt) ?? rootCache.lookup(prompt: prompt) {
+        let own = prefixCache.lookup(prompt: prompt)
+        if let restored = own ?? rootCache.lookup(prompt: prompt) {
             cache = restored.target
             prefilled = restored.tokenCount
             statistics.reusedPromptTokens = restored.tokenCount
+            head = heading?.makeDraftState(caches: restored.drafter, streams: restored.context)
+            // A root is where conversations start: what one of them learnt stays with it.
+            if own != nil {
+                let held = prompt[..<prefilled]
+                head?.rounds =
+                    headRounds.last { $0.tokens.count == prefilled && $0.tokens[...] == held }?
+                    .rounds
+            }
         } else {
             cache = try model.newCache(parameters: nil)
+            head = heading?.makeDraftState()
+        }
+
+        // The iterator forwards its whole input into the cache and samples one token it never
+        // feeds; the decoder's prefill reads the same chunks and the head's rows with them.
+        func read(_ tokens: [Int]) throws {
+            if let heading, let state = head {
+                if try !heading.prefill(
+                    tokens: tokens, cache: cache, draft: state, prefill: parameters.prefill)
+                {
+                    head = nil
+                }
+            } else {
+                _ = try TokenIterator(
+                    input: Self.input(tokens), model: model, cache: cache, processor: nil,
+                    sampler: ArgMaxSampler(), prefill: parameters.prefill, maxTokens: 0)
+            }
+            eval(cache.flatMap(\.state))
+        }
+        // An entry for `tokens`, which the cache holds, with the head's state beside it when
+        // it holds a row for each of them but the last; and, for the conversation's own
+        // entry, what the rounds on the head's drafts have learnt so far. A root is where
+        // other conversations start.
+        func snapshot(_ tokens: [Int], root: Bool = false) {
+            let state = head.flatMap { $0.rows == tokens.count - 1 ? $0 : nil }
+            let kept = state?.snapshot
+            (root ? rootCache : prefixCache).store(
+                tokens: tokens, target: cache,
+                drafter: kept?.caches.compactMap { $0 as? BaseKVCache } ?? [],
+                context: kept?.streams ?? MLXArray(0))
+            guard !root else { return }
+            headRounds.removeAll { $0.tokens == tokens }
+            if kept != nil, let rounds = state?.rounds {
+                headRounds.append((tokens, rounds))
+                if headRounds.count > Self.headRoundsLimit { headRounds.removeFirst() }
+            }
         }
 
         // Snapshots first, then the rest of the prompt: an entry cannot be trimmed back to a
-        // boundary afterwards, so the prefill is split at each one. The iterator forwards its
-        // whole input into the cache and samples one token it never feeds, so after it the
+        // boundary afterwards, so the prefill is split at each one, and after each part the
         // cache holds exactly the prompt up to `stop`.
         var stops = checkpoints + [root].compactMap { $0 }
         if prompt.count >= DFlashSpeculativeGenerator.minimumCachedPrompt {
@@ -187,14 +283,9 @@ final class CachedPlainGenerator: @unchecked Sendable {
         }
         for stop in Set(stops.filter { $0 > prefilled && $0 < prompt.count }).sorted() {
             guard !cancelled() else { return statistics }
-            _ = try TokenIterator(
-                input: Self.input(Array(prompt[prefilled ..< stop])), model: model, cache: cache,
-                processor: nil, sampler: ArgMaxSampler(), prefill: parameters.prefill,
-                maxTokens: 0)
-            eval(cache.flatMap(\.state))
+            try read(Array(prompt[prefilled ..< stop]))
             guard !cancelled() else { return statistics }
-            (stop == root ? rootCache : prefixCache).store(
-                tokens: Array(prompt[..<stop]), target: cache, drafter: [], context: MLXArray(0))
+            snapshot(Array(prompt[..<stop]), root: stop == root)
             prefilled = stop
         }
 
@@ -217,25 +308,23 @@ final class CachedPlainGenerator: @unchecked Sendable {
             let last = prompt.count - 1
             if prefilled < last {
                 guard !cancelled() else { return statistics }
-                _ = try TokenIterator(
-                    input: Self.input(Array(prompt[prefilled ..< last])), model: model,
-                    cache: cache, processor: nil, sampler: ArgMaxSampler(),
-                    prefill: parameters.prefill, maxTokens: 0)
-                eval(cache.flatMap(\.state))
+                try read(Array(prompt[prefilled ..< last]))
             }
             guard !cancelled() else { return statistics }
             if Self.metalEnabled {
                 // Earlier occurrences can be in a prefix restored from a prior turn.
                 statistics.metal = try metal.generate(
                     cache: cache, token: prompt[last], context: Self.roundsEnabled ? prompt : nil,
-                    maxTokens: parameters.maxTokens, onToken: hand)
+                    draft: head, maxTokens: parameters.maxTokens, onToken: hand)
             }
             if statistics.metal == nil, !cancelled() {
+                head = nil
                 try decode(
                     Self.input([prompt[last]]), cache: cache, parameters: parameters,
                     isCancelled: cancelled, hand: hand)
             }
         } else if prefilled < prompt.count {
+            head = nil
             try decode(
                 Self.input(Array(prompt[prefilled...])), cache: cache, parameters: parameters,
                 isCancelled: cancelled, hand: hand)
@@ -244,7 +333,7 @@ final class CachedPlainGenerator: @unchecked Sendable {
         statistics.seconds = Date().timeIntervalSince(start)
 
         if !emitted.isEmpty, Self.heldTokens(cache) == prompt.count + emitted.count, !cancelled() {
-            prefixCache.store(tokens: prompt + emitted, target: cache, drafter: [], context: MLXArray(0))
+            snapshot(prompt + emitted)
         }
         return statistics
     }

@@ -60,7 +60,8 @@ prefill is 28 times faster than cold, and the answer is identical to the charact
 
 Three, in two tiers: one strong model for the work itself, and two small fast ones for what
 an agent hands off. Every candidate was run against its own plain decode, warm, and keeps a
-drafter only where speculation speeds it up — today none of the three does.
+drafter only where speculation speeds it up — today only the first does, with the model's
+own MTP head.
 
 | Model | On disk | Decode, M3 Max | For |
 |---|---:|---:|---|
@@ -79,8 +80,17 @@ On Qwen's own agent benchmarks the stock Qwen4 leads Qwen3.8-27B by a wide margi
 DeepSWE 61.8 against 42.2, Terminal Bench 21.2 against 5.6 — and a MoE that reads ~3B of
 its 35B parameters per token decodes several times faster than the dense 27B.
 
-It runs without a drafter. RadixArk's DFlash 2 drafter for Qwen4 works here, and loses:
-400 tokens, plain against speculative, prose 115 / 86 tok/s, an agent prompt 103 / 84, a
+Its drafter is the stock model's own MTP head (544 MB, from
+[Unsloth's conversion](https://huggingface.co/unsloth/Qwen4-35B-A3B-MLX-4bit)): the decoder
+verifies the head's next token in the same step as the current one, so the reply stays the
+plain decode's token for token. Head on against off through the app, counter-ordered:
+prose and new code +13-17% (130.7 → 150.7 tok/s at 300 tokens), recorded agent turns +6.5%.
+Where the drafts miss the rounds rest: a Russian plan that keeps half of them runs 2-3%
+slower, a Chinese reply that keeps few 4-7% slower over its first 200 tokens and 2% over
+1,200. `FEYNT_METAL_HEAD=0` switches the head off.
+
+A separate block drafter does not pay. RadixArk's DFlash 2 drafter for Qwen4 works here,
+and loses: 400 tokens, plain against speculative, prose 115 / 86 tok/s, an agent prompt 103 / 84, a
 25k-token prompt 99 / 84; only long code gains, 131 against 115. Below ~1.75 accepted
 tokens a round the generator decodes plainly, and each of those steps still pays for the
 drafter's context.

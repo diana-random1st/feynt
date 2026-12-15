@@ -93,14 +93,22 @@ final class ModelDownloader: ObservableObject {
     }
 
     nonisolated private static func rootFiles(
-        _ client: HubClient, repo: String, revision: String
+        _ client: HubClient, repo: String, revision: String, only: [String]?
     ) async throws -> (files: [RemoteFile], bytes: Int64) {
         let tree = try await client.modelTree(Repo.ID(stringLiteral: repo), revision: revision)
         let entries = tree.filter { entry in
             entry.type == .file && !entry.path.contains("/")
                 && wanted.contains { entry.path.hasSuffix($0) }
+                && only?.contains(entry.path) != false
         }
         let files = entries.map { RemoteFile(path: $0.path, bytes: Int64($0.size ?? 0)) }
+        // A part of a repository is the files named, all of them: one the repository has
+        // renamed or dropped is not a download to finish without.
+        if let missing = only?.filter({ name in !files.contains { $0.path == name } }),
+            !missing.isEmpty
+        {
+            throw DownloadError.missingFiles(repo, missing)
+        }
         return (files, files.reduce(0) { $0 + $1.bytes })
     }
 
@@ -112,7 +120,7 @@ final class ModelDownloader: ObservableObject {
         let client = HubClient(cache: HubCache(cacheDirectory: Paths.modelsRoot))
         let revision = await Self.revision(client, repo: spec.repo)
         let (files, totalBytes) = try await rootFiles(
-            client, repo: spec.repo, revision: revision)
+            client, repo: spec.repo, revision: revision, only: spec.files)
         guard files.contains(where: { $0.path.hasSuffix(".safetensors") }) else {
             throw DownloadError.noWeightsAtRoot(spec.repo)
         }
@@ -175,11 +183,15 @@ final class ModelDownloader: ObservableObject {
 
 enum DownloadError: LocalizedError {
     case noWeightsAtRoot(String)
+    case missingFiles(String, [String])
 
     var errorDescription: String? {
         switch self {
         case .noWeightsAtRoot(let repo):
             "\(repo) has no weights at its root — the catalog entry points at the wrong path"
+        case .missingFiles(let repo, let names):
+            "\(repo) no longer has \(names.joined(separator: ", ")) at its root — "
+                + "the catalog entry names files the repository does not hold"
         }
     }
 }
