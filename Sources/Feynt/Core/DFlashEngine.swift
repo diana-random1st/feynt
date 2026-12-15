@@ -314,12 +314,15 @@ actor DFlashEngine: InferenceEngine {
     // MARK: - Unloading
 
     func unload() async {
-        guard context != nil || generator != nil || external != nil else { return }
+        guard context != nil || generator != nil || external != nil || plain != nil else {
+            return
+        }
         context = nil
         generator = nil
         external = nil
-        plain?.clear()
+        let retiringPlain = plain
         plain = nil
+        await retiringPlain?.shutdown()
         stopTokens = []
         visionDirectory = nil
         if let wired {
@@ -508,12 +511,15 @@ actor DFlashEngine: InferenceEngine {
                     let stats = Self.stats(from: statistics, promptTokens: prompt.count)
                     // Whether an agent's turns hit the cache is invisible from outside; this
                     // line is how a client that busts it gets noticed.
+                    let metal = statistics.metal.map {
+                        " on Metal, rounds \($0.kept)/\($0.pairs) kept, \($0.single) single"
+                    } ?? ""
                     AppLog.write(String(
                         format: "plain: prompt %d, cached %d (root %@, last %@), prefill %.1fs, %d tokens at %.1f tok/s%@",
                         prompt.count, statistics.reusedPromptTokens,
                         root.map(String.init) ?? "-", checkpoints.first.map(String.init) ?? "-",
                         statistics.prefillSeconds, statistics.tokens, stats.tokensPerSecond,
-                        statistics.metal ? " on Metal" : ""))
+                        metal))
                     continuation.yield(.finished(stats))
                 } catch {
                     continuation.yield(.failed(error.localizedDescription))

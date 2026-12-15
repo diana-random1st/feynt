@@ -3,8 +3,7 @@ import Foundation
 import MLX
 import MLXLMCommon
 
-/// Plain decoding - one target forward per token - that starts from the longest prompt prefix
-/// it has already computed.
+/// Target-only decoding from the longest prompt prefix already computed.
 ///
 /// A model without a drafter used to fall through to the library's generation loop, which
 /// prefills every request from the first token. An agent re-sends its whole transcript on every
@@ -28,15 +27,17 @@ import MLXLMCommon
 ///
 /// Greedy decoding of a model the Metal decoder runs (Qwen4) decodes there: the prefill stops
 /// one token short and the decoder forwards the last token, then each next one, with the
-/// same tokens and caches as mlx. `FEYNT_METAL_DECODE=0` decodes the same way on mlx.
+/// same tokens and caches as mlx. On repeated text it verifies a guess from the whole
+/// prompt alongside the known token. `FEYNT_METAL_ROUNDS=0` keeps single steps on Metal,
+/// and `FEYNT_METAL_DECODE=0` decodes the same way on mlx.
 final class CachedPlainGenerator: @unchecked Sendable {
     struct Statistics {
         var tokens = 0
         var reusedPromptTokens = 0
         var prefillSeconds: Double = 0
         var seconds: Double = 0
-        /// Decoded on the Metal decoder.
-        var metal = false
+        /// Counts for this request, nil when it decoded on mlx.
+        var metal: Qwen4ExpMetalGreedyDecoder.Rounds?
     }
 
     private let model: any LanguageModel
@@ -47,7 +48,21 @@ final class CachedPlainGenerator: @unchecked Sendable {
     /// Off with `FEYNT_METAL_DECODE=0`: the A/B switch against mlx's decode.
     private static let metalEnabled =
         ProcessInfo.processInfo.environment["FEYNT_METAL_DECODE"] != "0"
-    private let metalLock = NSLock()
+    private static let roundsEnabled =
+        ProcessInfo.processInfo.environment["FEYNT_METAL_ROUNDS"] != "0"
+    // A disconnected client can leave its worker draining while the next request starts.
+    private let generationLock = NSRecursiveLock()
+    // Separate from `generationLock` so `clear()` from another thread (such as `unload()`) flags
+    // `.clearRequested` immediately instead of waiting for an active generation to finish.
+    private let stateLock = NSLock()
+    private enum State { case idle, generating, clearRequested }
+    private var state = State.idle
+    private var closed = false
+    /// The `clear()` calls that found no request running and wait for `generationLock`.
+    private var pendingClears = 0
+    /// Whether `shutdown()` has closed this generator: a request that has not started is
+    /// rejected from here on.
+    var isClosed: Bool { stateLock.withLock { closed } }
     private var metalChecked = false
     private var metalStorage: Qwen4ExpMetalGreedyDecoder?
 
@@ -57,18 +72,60 @@ final class CachedPlainGenerator: @unchecked Sendable {
     }
 
     func clear() {
+        // Counted under `stateLock` before the wait for `generationLock`: a request that takes
+        // the lock first starts cancelled, instead of running to its end while this waits.
+        let deferred = stateLock.withLock { () -> Bool in
+            guard state == .idle else {
+                state = .clearRequested
+                return true
+            }
+            pendingClears += 1
+            return false
+        }
+        if deferred { return }
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        let shouldClearNow = stateLock.withLock { () -> Bool in
+            pendingClears -= 1
+            guard state == .idle else {
+                state = .clearRequested
+                return false
+            }
+            return true
+        }
+        if shouldClearNow {
+            clearCaches()
+        }
+    }
+
+    /// Permanently stop this generator for model unload, waiting for any active worker thread
+    /// to finish draining GPU work and dropping all cached snapshots and Metal buffers.
+    func shutdown() async {
+        stateLock.withLock {
+            closed = true
+            if state != .idle {
+                state = .clearRequested
+            }
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.generationLock.lock()
+                self.clearCaches()
+                self.generationLock.unlock()
+                continuation.resume()
+            }
+        }
+    }
+
+    private func clearCaches() {
         prefixCache.clear()
         rootCache.clear()
-        metalLock.lock()
         metalStorage?.clear()
-        metalLock.unlock()
     }
 
     /// The model's Metal decoder, nil when it has none. Built on first use, after the engine
     /// has finished changing the model's layers.
     private var metalDecoder: Qwen4ExpMetalGreedyDecoder? {
-        metalLock.lock()
-        defer { metalLock.unlock() }
         if !metalChecked {
             metalChecked = true
             metalStorage = Qwen4ExpMetalGreedyDecoder(model: model)
@@ -85,8 +142,28 @@ final class CachedPlainGenerator: @unchecked Sendable {
         prompt: [Int], root: Int?, checkpoints: [Int], parameters: GenerateParameters,
         stopTokens: Set<Int>, isCancelled: () -> Bool, onToken: (Int) -> Void
     ) throws -> Statistics {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        try stateLock.withLock {
+            guard !closed, state == .idle else { throw CancellationError() }
+            // A `clear()` that found this idle and is waiting for the lock stops this request
+            // as it would have a moment later.
+            state = pendingClears > 0 ? .clearRequested : .generating
+        }
+        defer {
+            let shouldClear = stateLock.withLock {
+                defer { state = .idle }
+                return closed || state == .clearRequested
+            }
+            if shouldClear { clearCaches() }
+        }
+        func cancelled() -> Bool {
+            isCancelled() || stateLock.withLock { closed || state == .clearRequested }
+        }
+
         let start = Date()
         var statistics = Statistics()
+        guard !cancelled() else { return statistics }
         var cache: [KVCache]
         var prefilled = 0
 
@@ -109,11 +186,13 @@ final class CachedPlainGenerator: @unchecked Sendable {
             stops.append(prompt.count - DFlashSpeculativeGenerator.snapshotSlack)
         }
         for stop in Set(stops.filter { $0 > prefilled && $0 < prompt.count }).sorted() {
+            guard !cancelled() else { return statistics }
             _ = try TokenIterator(
                 input: Self.input(Array(prompt[prefilled ..< stop])), model: model, cache: cache,
                 processor: nil, sampler: ArgMaxSampler(), prefill: parameters.prefill,
                 maxTokens: 0)
             eval(cache.flatMap(\.state))
+            guard !cancelled() else { return statistics }
             (stop == root ? rootCache : prefixCache).store(
                 tokens: Array(prompt[..<stop]), target: cache, drafter: [], context: MLXArray(0))
             prefilled = stop
@@ -121,49 +200,51 @@ final class CachedPlainGenerator: @unchecked Sendable {
 
         var emitted: [Int] = []
         func hand(_ token: Int) -> Bool {
+            guard !cancelled() else { return false }
             // The prefill is evaluated lazily and only waited on here, with the first token.
             if emitted.isEmpty { statistics.prefillSeconds = Date().timeIntervalSince(start) }
             emitted.append(token)
             onToken(token)
-            return !stopTokens.contains(token) && !isCancelled()
+            return !stopTokens.contains(token) && !cancelled()
         }
 
         // Each token handed out has already been forwarded into the cache - mlx's iterator
         // samples one ahead, the Metal decoder keeps the next step queued - so the cache ends
         // holding the prompt plus every token handed out, the stop token included.
+        guard !cancelled() else { return statistics }
         let greedy = parameters.temperature == 0 && parameters.processor() == nil
         if greedy, prefilled < prompt.count, let metal = metalDecoder {
             let last = prompt.count - 1
             if prefilled < last {
+                guard !cancelled() else { return statistics }
                 _ = try TokenIterator(
                     input: Self.input(Array(prompt[prefilled ..< last])), model: model,
                     cache: cache, processor: nil, sampler: ArgMaxSampler(),
                     prefill: parameters.prefill, maxTokens: 0)
                 eval(cache.flatMap(\.state))
             }
-            let onMetal =
-                Self.metalEnabled
-                ? try metal.generate(
-                    cache: cache, token: prompt[last], maxTokens: parameters.maxTokens,
-                    onToken: hand)
-                : false
-            statistics.metal = onMetal
-            if !onMetal {
+            guard !cancelled() else { return statistics }
+            if Self.metalEnabled {
+                // Earlier occurrences can be in a prefix restored from a prior turn.
+                statistics.metal = try metal.generate(
+                    cache: cache, token: prompt[last], context: Self.roundsEnabled ? prompt : nil,
+                    maxTokens: parameters.maxTokens, onToken: hand)
+            }
+            if statistics.metal == nil, !cancelled() {
                 try decode(
                     Self.input([prompt[last]]), cache: cache, parameters: parameters,
-                    isCancelled: isCancelled, hand: hand)
+                    isCancelled: cancelled, hand: hand)
             }
-        } else {
+        } else if prefilled < prompt.count {
             try decode(
                 Self.input(Array(prompt[prefilled...])), cache: cache, parameters: parameters,
-                isCancelled: isCancelled, hand: hand)
+                isCancelled: cancelled, hand: hand)
         }
         statistics.tokens = emitted.count
         statistics.seconds = Date().timeIntervalSince(start)
 
-        let transcript = prompt + emitted
-        if emitted.count > 0, Self.heldTokens(cache) == transcript.count {
-            prefixCache.store(tokens: transcript, target: cache, drafter: [], context: MLXArray(0))
+        if !emitted.isEmpty, Self.heldTokens(cache) == prompt.count + emitted.count, !cancelled() {
+            prefixCache.store(tokens: prompt + emitted, target: cache, drafter: [], context: MLXArray(0))
         }
         return statistics
     }
