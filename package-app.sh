@@ -33,6 +33,7 @@ cd "$ROOT"
 xcodebuild -scheme Feynt -configuration "$XCCONFIG" \
     -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$ROOT/.build/xcode" \
+    -IDEPackageEnablePrebuilts=NO \
     -skipPackagePluginValidation -skipMacroValidation \
     build > "$ROOT/.build/xcodebuild.log" 2>&1 || {
         echo "xcodebuild failed; see .build/xcodebuild.log" >&2
@@ -43,6 +44,7 @@ xcodebuild -scheme Feynt -configuration "$XCCONFIG" \
 xcodebuild -scheme feynt-cli -configuration "$XCCONFIG" \
     -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$ROOT/.build/xcode" \
+    -IDEPackageEnablePrebuilts=NO \
     -skipPackagePluginValidation -skipMacroValidation \
     build > "$ROOT/.build/xcodebuild-cli.log" 2>&1 || {
         echo "xcodebuild of feynt-cli failed; see .build/xcodebuild-cli.log" >&2
