@@ -65,7 +65,7 @@ own MTP head.
 
 | Model | On disk | Decode, M3 Max | For |
 |---|---:|---:|---|
-| Qwen4-35B-A3B Uncensored | 33.9 GB | ~100 tok/s, 63-83 at 53k | the default: code, agent work, long context |
+| Qwen4-35B-A3B Uncensored | 33.9 GB | ~100 tok/s, 63-83 at 53k | the default: code, agent work, up to 128k tokens |
 | Qwen3.5-4B | 3.0 GB | 108-121 tok/s | summaries and logs within 8 GB, up to 56k tokens |
 | Qwen3.5-2B | 1.7 GB | 241 tok/s | summarise, extract JSON, classify |
 

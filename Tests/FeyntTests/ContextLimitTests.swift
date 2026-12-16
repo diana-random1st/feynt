@@ -18,9 +18,10 @@ import Testing
         try GenerationOptions(maxTokens: 500).checkContext(promptTokens: 1_000_000)
     }
 
-    @Test func onlyTheSmallModelsAreCapped() {
+    @Test func everyCatalogModelIsCapped() {
+        #expect(ModelCatalog.qwen4Uncensored.contextLimit == 131_072)
         #expect(ModelCatalog.small.contextLimit == 56_000)
         #expect(ModelCatalog.tiny.contextLimit == 120_000)
-        #expect(ModelCatalog.all.filter { $0.contextLimit != nil }.map(\.id) == ["small", "tiny"])
+        #expect(ModelCatalog.all.allSatisfy { $0.contextLimit != nil })
     }
 }

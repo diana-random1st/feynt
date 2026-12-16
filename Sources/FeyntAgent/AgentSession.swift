@@ -10,6 +10,11 @@ public protocol AgentOutput: Sendable {
     func toolStarted(_ call: AgentToolCall)
     func toolFinished(_ call: AgentToolCall, _ outcome: ToolOutcome)
     func requestFinished(_ usage: AgentUsage)
+    func requestStopped(_ note: String)
+}
+
+public extension AgentOutput {
+    func requestStopped(_ note: String) {}
 }
 
 /// One conversation: the user's messages, the model's replies and the tool rounds between.
@@ -28,6 +33,10 @@ public final class AgentSession {
         case stuck
         /// The model ran command after command after its last change and changed nothing more.
         case unchecked
+        /// The reply exhausted the output token limit without finishing, even after one continuation.
+        case outputLimit(changed: Bool)
+        /// The reply fell into an exact text cycle, even after one continuation.
+        case repeatedOutput(changed: Bool)
     }
 
     public private(set) var messages: [[String: Any]]
@@ -65,6 +74,78 @@ public final class AgentSession {
     /// starts the count again, so reading code and fixing what a test found are not this.
     static let commandsBeforeTold = 4
     static let commandsBeforeStopped = 8
+    /// Maximum characters of pre-cutoff progress carried into the one recovery request.
+    static let recoveryProgressCap = 4000
+
+    private struct StepResult {
+        var reply = ""
+        var reasoning = ""
+        var calls: [AgentToolCall] = []
+        var usage = AgentUsage()
+        var finished = false
+        var loop: (inReasoning: Bool, hit: LoopDetector.Hit)?
+    }
+
+    private func step() async throws -> StepResult {
+        var result = StepResult()
+        var reasoningDetector = LoopDetector()
+        var textDetector = LoopDetector()
+        var textStarted = false
+        stream: for try await event in self.complete(messages, AgentTools.definitions) {
+            switch event {
+            case .reasoning(let chunk):
+                result.reasoning += chunk
+                output.reasoning(chunk)
+                if !textStarted, let hit = reasoningDetector.push(chunk) {
+                    result.loop = (true, hit)
+                    break stream
+                }
+            case .text(let chunk):
+                if !chunk.isEmpty { textStarted = true }
+                result.reply += chunk
+                output.text(chunk)
+                if let hit = textDetector.push(chunk) {
+                    result.loop = (false, hit)
+                    break stream
+                }
+            case .finished(let made, let usage):
+                result.finished = true
+                if made.isEmpty {
+                    if !textStarted, let hit = reasoningDetector.flush() {
+                        result.loop = (true, hit)
+                    } else if let hit = textDetector.flush() {
+                        result.loop = (false, hit)
+                    }
+                }
+                result.calls = made
+                result.usage = usage
+                if firstUsage == nil { firstUsage = usage }
+                output.requestFinished(usage)
+            }
+        }
+        return result
+    }
+
+    private static func loopRecoveryPrompt(hasProgress: Bool, changed: Bool) -> String {
+        let context = hasProgress ? " What you worked out before the repetition is above." : ""
+        let action =
+            changed
+            ? "Files have already been changed in this turn: if the change is ready, answer the user "
+                + "now in a few lines; otherwise call the next tool you need."
+            : "Stop deliberating: call the next tool you need now, or answer the user in a few lines."
+        return "[feynt] Your reply was cut off because it started repeating the same text.\(context) "
+            + "\(action) Do not repeat the cut text."
+    }
+
+    private static func limitRecoveryPrompt(hasProgress: Bool, changed: Bool) -> String {
+        let context = hasProgress ? " Your partial answer is above." : ""
+        let action =
+            changed
+            ? "Files have already been changed in this turn: if the change is ready, answer the user "
+                + "now in a few lines; otherwise call the next tool you need."
+            : "Do not over-think: call the next tool you need now, or answer the user in a few lines."
+        return "[feynt] Your last reply reached the output token limit before finishing.\(context) \(action)"
+    }
 
     /// What makes two calls the same one: the name, and the arguments with their keys in
     /// one order. The app parses a call and writes its arguments out again, so the same
@@ -123,17 +204,17 @@ public final class AgentSession {
             "content": "[feynt] \(why) The turn is stopped: do not call any tool. Answer the user now in "
                 + "plain text with what you found or did, and say what is left undone.",
         ])
-        var reply = ""
-        for try await event in complete(messages, AgentTools.definitions) {
-            switch event {
-            case .text(let chunk):
-                reply += chunk
-                output.text(chunk)
-            case .reasoning(let chunk):
-                output.reasoning(chunk)
-            case .finished(_, let usage):
-                output.requestFinished(usage)
-            }
+        let current = try await step()
+        let reply: String
+        if let (inReasoning, hit) = current.loop {
+            if !current.finished { output.requestStopped("stopped repeating output") }
+            reply =
+                inReasoning
+                ? current.reply
+                : LoopDetector.prefix(of: current.reply, scalars: hit.startOffset)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            reply = current.reply
         }
         messages.append(["role": "assistant", "content": reply])
         return reply
@@ -157,24 +238,68 @@ public final class AgentSession {
         var refusals = 0
         var changed = false
         var commands = 0
+        var recovered = false
         do {
-            for _ in 0 ..< maxTurns {
-                var reply = ""
-                var calls: [AgentToolCall] = []
-                for try await event in self.complete(messages, AgentTools.definitions) {
-                    switch event {
-                    case .text(let chunk):
-                        reply += chunk
-                        output.text(chunk)
-                    case .reasoning(let chunk):
-                        output.reasoning(chunk)
-                    case .finished(let made, let usage):
-                        calls = made
-                        if firstUsage == nil { firstUsage = usage }
-                        output.requestFinished(usage)
-                    }
-                }
+            for turn in 0 ..< maxTurns {
+                let current = try await step()
                 try Task.checkCancellation()
+
+                if let (inReasoning, hit) = current.loop {
+                    let canRecover = !recovered && turn + 1 < maxTurns
+                    if !current.finished {
+                        output.requestStopped(
+                            canRecover ? "stopped repeating output; continuing" : "stopped repeating output")
+                    }
+                    if canRecover {
+                        recovered = true
+                        // Only visible reply text belongs in an assistant `content` turn; pasting
+                        // raw cut `<think>` prose back as `content` primed Qwen4 straight back into
+                        // the same line-counting rut on the continuation (`feature-retry`).
+                        let before =
+                            inReasoning
+                            ? current.reply
+                            : LoopDetector.prefix(of: current.reply, scalars: hit.startOffset)
+                        let kept = String(
+                            before.trimmingCharacters(in: .whitespacesAndNewlines)
+                                .prefix(Self.recoveryProgressCap))
+                        if !kept.isEmpty {
+                            messages.append(["role": "assistant", "content": kept])
+                        }
+                        messages.append([
+                            "role": "user",
+                            "content": Self.loopRecoveryPrompt(hasProgress: !kept.isEmpty, changed: changed),
+                        ])
+                        continue
+                    }
+                    let cutReply =
+                        inReasoning
+                        ? current.reply
+                        : LoopDetector.prefix(of: current.reply, scalars: hit.startOffset)
+                    let finalReply = cutReply.trimmingCharacters(in: .whitespacesAndNewlines)
+                    messages.append(["role": "assistant", "content": finalReply])
+                    return (finalReply, .repeatedOutput(changed: changed))
+                }
+
+                let reply = current.reply
+                let calls = current.calls
+                if calls.isEmpty, current.usage.reachedLimit {
+                    if !recovered, turn + 1 < maxTurns {
+                        recovered = true
+                        let kept = String(
+                            reply.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.recoveryProgressCap))
+                        if !kept.isEmpty {
+                            messages.append(["role": "assistant", "content": kept])
+                        }
+                        messages.append([
+                            "role": "user",
+                            "content": Self.limitRecoveryPrompt(hasProgress: !kept.isEmpty, changed: changed),
+                        ])
+                        continue
+                    }
+                    messages.append(["role": "assistant", "content": reply])
+                    return (reply, .outputLimit(changed: changed))
+                }
+
                 var message: [String: Any] = ["role": "assistant", "content": reply]
                 if !calls.isEmpty {
                     message["tool_calls"] = calls.map {
@@ -256,7 +381,7 @@ public final class AgentSession {
             }
             // A message that got no reply at all is taken back, so the next one does not
             // follow it as a second user turn.
-            if messages.last?["role"] as? String == "user" { messages.removeLast() }
+            while messages.last?["role"] as? String == "user" { messages.removeLast() }
             throw error
         }
     }

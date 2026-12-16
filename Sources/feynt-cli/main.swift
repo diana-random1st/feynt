@@ -261,6 +261,19 @@ final class Screen: AgentOutput, @unchecked Sendable {
         }
     }
 
+    func requestStopped(_ note: String) {
+        lock.withLock {
+            requests += 1
+            defer { mark = Date() }
+            breakLine()
+            if timing {
+                Terminal.note(String(format: "  request %d: %.1f s; %@", requests, Date().timeIntervalSince(mark), note))
+            } else {
+                Terminal.note("  (\(note))")
+            }
+        }
+    }
+
     func endTurn(seconds: Double) {
         lock.withLock {
             breakLine()
@@ -391,12 +404,25 @@ func run() async -> Int32 {
             do {
                 let (_, ending) = try await session.send(text)
                 result.code = ending == .answered ? 0 : 2
-                if ending == .turnLimit {
+                switch ending {
+                case .answered:
+                    break
+                case .turnLimit:
                     Terminal.note("\nstopped: \(options.maxTurns) requests without a final answer")
-                } else if ending == .stuck {
+                case .stuck:
                     Terminal.note("\nstopped: the model kept repeating calls whose results did not change")
-                } else if ending == .unchecked {
+                case .unchecked:
                     Terminal.note("\nstopped: command after command since the last change, and nothing more changed")
+                case .outputLimit(let changed):
+                    Terminal.note(
+                        changed
+                            ? "\nstopped: reply reached the output token limit after changing files (changes remain in the folder)"
+                            : "\nstopped: reply reached the output token limit before finishing")
+                case .repeatedOutput(let changed):
+                    Terminal.note(
+                        changed
+                            ? "\nstopped: the model kept repeating text after changing files (changes remain in the folder)"
+                            : "\nstopped: the model kept repeating text without finishing")
                 }
             } catch is CancellationError {
                 Terminal.note("\ninterrupted")

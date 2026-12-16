@@ -16,6 +16,9 @@ public struct AgentUsage: Sendable, Equatable {
     /// What the server measured: the prefill of the uncached part, and the decode rate.
     public var prefillMilliseconds = 0.0
     public var tokensPerSecond = 0.0
+    /// The reply stopped because `max_tokens` was exhausted (`finish_reason == "length"`, or
+    /// `completion_tokens >= maxTokens` without tool calls on servers that still report `"stop"`).
+    public var reachedLimit = false
 
     public init() {}
 }
@@ -109,7 +112,7 @@ public struct AgentClient: Sendable {
                         for try await byte in bytes.prefix(4096) { data.append(byte) }
                         throw Failure(message: Self.errorMessage(status: status, body: data))
                     }
-                    var assembler = Assembler()
+                    var assembler = Assembler(maxTokens: maxTokens)
                     // Split on the line feed alone. `bytes.lines` also breaks at U+2028 and
                     // U+0085, which JSON leaves unescaped inside a string: a file content
                     // with one would arrive as two halves, and the call would be lost.
@@ -145,11 +148,20 @@ public struct AgentClient: Sendable {
     /// Puts streamed chunks together: text passes through, tool calls arrive as indexed
     /// pieces - whole from Feynt, in fragments from other servers - and are joined.
     struct Assembler {
+        let maxTokens: Int
         private var pieces: [Int: (id: String, name: String, arguments: String)] = [:]
-        private(set) var usage = AgentUsage()
+        private var finishReason: String?
+        private var rawUsage = AgentUsage()
+
+        init(maxTokens: Int = 0) {
+            self.maxTokens = maxTokens
+        }
 
         var calls: [AgentToolCall] {
-            pieces.keys.sorted().compactMap { index in
+            // A stream cut off with `finish_reason == "length"` can carry a half-streamed tool
+            // call whose JSON arguments were truncated mid-string; never surface it to run.
+            if finishReason == "length" { return [] }
+            return pieces.keys.sorted().compactMap { index in
                 guard let piece = pieces[index], !piece.name.isEmpty else { return nil }
                 return AgentToolCall(
                     id: piece.id.isEmpty ? "call_\(index)" : piece.id, name: piece.name,
@@ -157,19 +169,33 @@ public struct AgentClient: Sendable {
             }
         }
 
+        var usage: AgentUsage {
+            var result = rawUsage
+            if finishReason == "length" {
+                result.reachedLimit = true
+            } else if finishReason != "tool_calls", maxTokens > 0, result.completionTokens >= maxTokens, pieces.isEmpty {
+                result.reachedLimit = true
+            }
+            return result
+        }
+
         mutating func take(_ payload: String) -> [AgentEvent] {
             guard let chunk = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
             else { return [] }
             if let reported = chunk["usage"] as? [String: Any] {
-                usage.promptTokens = reported["prompt_tokens"] as? Int ?? 0
-                usage.completionTokens = reported["completion_tokens"] as? Int ?? 0
-                usage.cachedTokens =
+                rawUsage.promptTokens = reported["prompt_tokens"] as? Int ?? 0
+                rawUsage.completionTokens = reported["completion_tokens"] as? Int ?? 0
+                rawUsage.cachedTokens =
                     (reported["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
                 let timings = reported["timings"] as? [String: Any]
-                usage.prefillMilliseconds = (timings?["prompt_ms"] as? NSNumber)?.doubleValue ?? 0
-                usage.tokensPerSecond = (timings?["predicted_per_second"] as? NSNumber)?.doubleValue ?? 0
+                rawUsage.prefillMilliseconds = (timings?["prompt_ms"] as? NSNumber)?.doubleValue ?? 0
+                rawUsage.tokensPerSecond = (timings?["predicted_per_second"] as? NSNumber)?.doubleValue ?? 0
             }
-            guard let delta = (chunk["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any]
+            let choice = (chunk["choices"] as? [[String: Any]])?.first
+            if let reason = choice?["finish_reason"] as? String, !reason.isEmpty {
+                finishReason = reason
+            }
+            guard let delta = choice?["delta"] as? [String: Any]
             else { return [] }
             var events: [AgentEvent] = []
             if let text = delta["reasoning_content"] as? String, !text.isEmpty { events.append(.reasoning(text)) }

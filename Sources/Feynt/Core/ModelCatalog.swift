@@ -207,7 +207,8 @@ enum ModelCatalog {
         drafterRepo: "unsloth/Qwen4-35B-A3B-MLX-4bit",
         drafterApproximateBytes: 544_000_000,
         drafterFiles: ["config.json", "model-mtp.safetensors"],
-        bestFor: "the default: code, agent work, long context; uncensored",
+        contextLimit: 131_072,
+        bestFor: "the default: code, agent work, up to 128k tokens; uncensored",
         drafterKind: .mtpHead)
 
     static let defaultModel = qwen4Uncensored

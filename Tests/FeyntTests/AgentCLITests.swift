@@ -23,11 +23,13 @@ final class ScriptedApprover: AgentApprover, @unchecked Sendable {
 
 final class SilentOutput: AgentOutput, @unchecked Sendable {
     var notes: [String] = []
+    var stopped: [String] = []
     func text(_ chunk: String) {}
     func reasoning(_ chunk: String) {}
     func toolStarted(_ call: AgentToolCall) {}
     func toolFinished(_ call: AgentToolCall, _ outcome: ToolOutcome) { notes.append(outcome.note) }
     func requestFinished(_ usage: AgentUsage) {}
+    func requestStopped(_ note: String) { stopped.append(note) }
 }
 
 @Suite struct AgentCLITests {
@@ -704,5 +706,388 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(try !matches("Sources/*.swift", "Sources/App/main.swift"))
         #expect(try !matches("*.swift", "main.swift.bak"))
         #expect(try matches("a?.txt", "a1.txt"))
+    }
+
+    // MARK: - Loop & output-limit guards
+
+    @Test func theRecordedBenchmarkLoopsAreCaughtAndNonLoopsAreSpared() throws {
+        // Exact shape of `bug-stream` request 3: 234 scalars of progress, then a 185-scalar
+        // sentence repeated back-to-back.
+        let lead =
+            "The test is simple. Need incremental decoding that handles multi-byte characters spanning "
+            + "chunk boundaries. Use codecs.getincrementaldecoder('utf-8') and omit empty pieces. Raise "
+            + "UnicodeDecodeError on invalid or incomplete input — "
+        let unit185 =
+            "the default incremental decoder raises on invalid. Incomplete at the end: the decoder's "
+            + "final=True raises on incomplete. But \"raise UnicodeDecodeError on invalid or incomplete input\" — "
+        #expect(lead.unicodeScalars.count == 231)
+        #expect(unit185.unicodeScalars.count == 185)
+        let bugStreamLike = lead + String(repeating: unit185, count: 40)
+        for chunk in [1, 8, 32, 128] {
+            var detector = LoopDetector()
+            var detectedAt: Int?
+            var hit: LoopDetector.Hit?
+            let scalars = Array(bugStreamLike.unicodeScalars)
+            var index = 0
+            while index < scalars.count {
+                let end = min(index + chunk, scalars.count)
+                if let match = detector.push(String(String.UnicodeScalarView(scalars[index ..< end]))) {
+                    detectedAt = end
+                    hit = match
+                    break
+                }
+                index = end
+            }
+            #expect(hit != nil, "chunk \(chunk)")
+            #expect(hit?.unitLength == 185 && hit?.count == 6)
+            // `lead` and `unit185` both end with `" — "` (3 scalars), so the periodic run starts at 228.
+            #expect(hit?.startOffset == 228)
+            #expect((detectedAt ?? .max) <= 1408)
+        }
+
+        // Multi-line block cycle (shape of `feature-labels` request 11: ~320 scalars with newlines).
+        let multiLineHeader = "The output is correct. Checking why line 7 failed earlier:\n"
+        let multiLineUnit = """
+            Wait, maybe the earlier script had different lines. The script that failed on line 7:
+            ```
+            from labels import parse_labels
+            assert parse_labels("a,b,c") == ["a","b","c"]
+            assert parse_labels("a\\\\,b,c") == ["a,b","c"]
+            assert parse_labels("a,\\,a") == ["a",",a"]
+            ```
+            Line 7 is the a,\\,a assert and they are equal.
+
+            """
+        var blockDetector = LoopDetector()
+        var blockHit: LoopDetector.Hit?
+        let multiSample = multiLineHeader + String(repeating: multiLineUnit, count: 8)
+        let multiScalars = Array(multiSample.unicodeScalars)
+        var pos = 0
+        while pos < multiScalars.count {
+            let end = min(pos + 8, multiScalars.count)
+            if let match = blockDetector.push(String(String.UnicodeScalarView(multiScalars[pos ..< end]))) {
+                blockHit = match
+                break
+            }
+            pos = end
+        }
+        #expect(blockHit?.count == 4 || blockHit?.count == 3)
+        #expect(
+            LoopDetector.prefix(of: multiSample, scalars: blockHit?.startOffset ?? 0)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                == multiLineHeader.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        // Cross-check the full 201-request recorded Qwen4 corpus when present on this machine.
+        let benchDir = URL(fileURLWithPath: "/Users/random1st/src/feynt-agent-bench/results/qwen4-h4e")
+        if let files = try? FileManager.default.contentsOfDirectory(atPath: benchDir.path) {
+            let logs = files.filter { $0.hasSuffix("_feynt.log") }.sorted()
+            var scanned = 0
+            var hits: [String] = []
+            let splitter = try NSRegularExpression(pattern: "^  request \\d+: .*$", options: [.anchorsMatchLines])
+            for name in logs {
+                let content = try String(contentsOf: benchDir.appendingPathComponent(name), encoding: .utf8)
+                let ns = content as NSString
+                let matches = splitter.matches(in: content, range: NSRange(location: 0, length: ns.length))
+                var cursor = 0
+                for (index, match) in matches.enumerated() {
+                    let block = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                    cursor = match.range.location + match.range.length
+                    scanned += 1
+                    var detector = LoopDetector()
+                    let view = Array(block.unicodeScalars)
+                    var i = 0
+                    while i < view.count {
+                        let j = min(i + 8, view.count)
+                        if detector.push(String(String.UnicodeScalarView(view[i ..< j]))) != nil {
+                            hits.append("\(name)#\(index + 1)")
+                            break
+                        }
+                        i = j
+                    }
+                }
+            }
+            #expect(scanned == 201)
+            #expect(hits == ["bug-stream_feynt.log#3", "feature-labels_feynt.log#11"])
+        }
+    }
+
+    @Test func ordinaryLongCodeTablesNumbersAndStatusLinesDoNotTriggerLoopDetector() {
+        // `feature-batch` request 8 shape: counting 40 ... 1462 has no exact cycle.
+        let counting = (40 ... 1462).map(String.init).joined(separator: ", ")
+        // Pure digits, indentation and hex padding must never trigger at any length.
+        let hexZeros = String(repeating: "    0000 0000 1111 2222\n", count: 400)
+        // Long generated code with shared keywords and structure, differing in identifiers/literals.
+        let longCode = (1 ... 180).map { i in
+            """
+            func checkCase\(i)(input: String) throws -> Bool {
+                let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return false }
+                return trimmed.count == \(i)
+            }
+            """
+        }.joined(separator: "\n\n")
+        // Markdown table with dividers.
+        let table =
+            "| id | status | count |\n|---|---|---|\n"
+            + (1 ... 60).map { "| row_\($0) | passed | \($0 * 3) |" }.joined(separator: "\n")
+        // Short multi-line status lines well under the 1024-scalar floor.
+        let statusLines = String(repeating: "Running test suite...\n", count: 20)
+        // Brief inline repetition under the 180-scalar floor.
+        let shortPhrase = "wait, wait, wait, wait — let me check."
+
+        for sample in [counting, hexZeros, longCode, table, statusLines, shortPhrase] {
+            var detector = LoopDetector()
+            #expect(detector.push(sample) == nil)
+            #expect(detector.flush() == nil)
+        }
+
+        // Single-line stutter past 180 scalars with >= 4 repeats does trigger.
+        var stutter = LoopDetector()
+        #expect(stutter.push(String(repeating: "wait for the lock; ", count: 12)) != nil)
+
+        // Two-paragraph cycle past 1024 scalars (1035-scalar shape observed in `feature-retry`).
+        let longCycle = String(repeating: "recounting heredoc lines one through sixteen in my head;\n", count: 19)
+        #expect(longCycle.unicodeScalars.count > 1024 && longCycle.unicodeScalars.count <= 2048)
+        var longDetector = LoopDetector()
+        #expect(longDetector.push("Before loop.\n" + String(repeating: longCycle, count: 3)) != nil)
+    }
+
+    @Test func rerunningTestsWithIdenticalFailuresAcrossDifferentEditsIsNotStuck() async throws {
+        try write("calc.py", "def f():\n    return 0\n")
+        try write("check.py", "from calc import f\nassert f() == 3\n")
+        let runTest = AgentToolCall(id: "t", name: "bash", argumentsJSON: json(["command": "python3 check.py"]))
+        let script: [(String, [AgentToolCall])] = [
+            ("", [AgentToolCall(id: "e1", name: "edit_file", argumentsJSON: json(["path": "calc.py", "old_text": "return 0", "new_text": "return 1"]))]),
+            ("", [runTest]),
+            ("", [AgentToolCall(id: "e2", name: "edit_file", argumentsJSON: json(["path": "calc.py", "old_text": "return 1", "new_text": "return 2"]))]),
+            ("", [runTest]),
+            ("", [AgentToolCall(id: "e3", name: "edit_file", argumentsJSON: json(["path": "calc.py", "old_text": "return 2", "new_text": "return 3"]))]),
+            ("", [runTest]),
+            ("Fixed f() to return 3.", []),
+        ]
+        let model = ScriptedModel(script)
+        let (tools, _) = tools(auto: .all)
+        let session = AgentSession(tools: tools, maxTurns: 15, output: SilentOutput(), complete: model.complete)
+        let (answer, ending) = try await session.send("fix calc")
+        #expect(ending == .answered && answer == "Fixed f() to return 3.")
+        #expect(read("calc.py") == "def f():\n    return 3\n")
+    }
+
+    @Test func assemblerMarksOutputLimitFromFinishReasonOrMaxTokensAndDropsTruncatedCalls() {
+        // Standard OpenAI `finish_reason: "length"` mid-tool-call drops the truncated call.
+        var truncatedOpenAI = AgentClient.Assembler(maxTokens: 8192)
+        _ = truncatedOpenAI.take(
+            #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"a.py"}}]},"finish_reason":null}]}"#
+        )
+        _ = truncatedOpenAI.take(#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#)
+        #expect(truncatedOpenAI.usage.reachedLimit)
+        #expect(truncatedOpenAI.calls.isEmpty)
+
+        // Current Feynt server reports `"finish_reason": "stop"` even when all 8192 tokens burned.
+        var feyntLimit = AgentClient.Assembler(maxTokens: 8192)
+        _ = feyntLimit.take(#"{"choices":[{"delta":{"reasoning_content":"thinking..."}}]}"#)
+        _ = feyntLimit.take(#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+        _ = feyntLimit.take(#"{"choices":[],"usage":{"prompt_tokens":1300,"completion_tokens":8192}}"#)
+        #expect(feyntLimit.usage.reachedLimit)
+        #expect(feyntLimit.calls.isEmpty)
+
+        // Whole tool calls that happened to hit `maxTokens` with `finish_reason: "tool_calls"` stay valid.
+        var exactToolTurn = AgentClient.Assembler(maxTokens: 8192)
+        _ = exactToolTurn.take(
+            #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"list_files","arguments":"{}"}}]}}]}"#
+        )
+        _ = exactToolTurn.take(#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)
+        _ = exactToolTurn.take(#"{"choices":[],"usage":{"prompt_tokens":1300,"completion_tokens":8192}}"#)
+        #expect(!exactToolTurn.usage.reachedLimit)
+        #expect(exactToolTurn.calls.count == 1)
+    }
+
+    @Test func aReasoningLoopAbortsStreamRecoversOnceAndNeverReplaysAppliedEdits() async throws {
+        let (tools, approver) = tools([.yes])
+        let output = SilentOutput()
+        var callCount = 0
+        var chunksDeliveredInLoop = 0
+        let unit =
+            "the incremental decoder raises on invalid and incomplete bytes at the stream end when final is true; "
+        let session = AgentSession(tools: tools, maxTurns: 10, output: output) { messages, _ in
+            callCount += 1
+            let step = callCount
+            return AsyncThrowingStream { continuation in
+                if step == 1 {
+                    continuation.yield(
+                        .finished(
+                            [
+                                AgentToolCall(
+                                    id: "w1", name: "write_file",
+                                    argumentsJSON: #"{"path":"a.txt","content":"applied once\n"}"#)
+                            ],
+                            AgentUsage()))
+                    continuation.finish()
+                } else if step == 2 {
+                    let task = Task {
+                        continuation.yield(.reasoning("Verified the edit works. "))
+                        for _ in 0 ..< 80 {
+                            if Task.isCancelled { break }
+                            chunksDeliveredInLoop += 1
+                            continuation.yield(.reasoning(unit))
+                            try? await Task.sleep(for: .milliseconds(2))
+                        }
+                        continuation.yield(.finished([], AgentUsage()))
+                        continuation.finish()
+                    }
+                    continuation.onTermination = { _ in task.cancel() }
+                } else {
+                    // Raw `<think>` prose is not replayed as visible assistant content, and w1 is not re-run.
+                    let contents = messages.compactMap { $0["content"] as? String }
+                    #expect(!contents.contains { $0.contains("Verified the edit works.") })
+                    #expect(contents.last?.contains("[feynt] Your reply was cut off") == true)
+                    continuation.yield(.text("Updated a.txt."))
+                    continuation.yield(.finished([], AgentUsage()))
+                    continuation.finish()
+                }
+            }
+        }
+        let (answer, ending) = try await session.send("write a.txt")
+        #expect(ending == .answered && answer == "Updated a.txt.")
+        #expect(callCount == 3)
+        #expect(chunksDeliveredInLoop < 25)
+        #expect(approver.asked.count == 1)
+        #expect(output.stopped == ["stopped repeating output; continuing"])
+        #expect(read("a.txt") == "applied once\n")
+    }
+
+    @Test func outputLimitAndRepeatedOutputCapRecoveryAtOneAttemptAndDistinguishChangedFiles() async throws {
+        var limited = AgentUsage()
+        limited.completionTokens = 8192
+        limited.reachedLimit = true
+
+        // 1. Output limit with no file changed: 1 initial + 1 recovery = 2 requests, ending .outputLimit(changed: false).
+        do {
+            var calls = 0
+            let (tools, _) = tools()
+            let session = AgentSession(tools: tools, maxTurns: 10, output: SilentOutput()) { _, _ in
+                calls += 1
+                return AsyncThrowingStream { continuation in
+                    continuation.yield(.reasoning("counting forever"))
+                    continuation.yield(.finished([], limited))
+                    continuation.finish()
+                }
+            }
+            let (_, ending) = try await session.send("task")
+            #expect(calls == 2)
+            #expect(ending == .outputLimit(changed: false))
+        }
+
+        // 2. Output limit after an approved edit: 1 edit + 1 limit + 1 recovery = 3 requests, ending .outputLimit(changed: true).
+        do {
+            var calls = 0
+            let (tools, approver) = tools([.yes])
+            let session = AgentSession(tools: tools, maxTurns: 10, output: SilentOutput()) { _, _ in
+                calls += 1
+                let current = calls
+                return AsyncThrowingStream { continuation in
+                    if current == 1 {
+                        continuation.yield(
+                            .finished(
+                                [
+                                    AgentToolCall(
+                                        id: "w1", name: "write_file",
+                                        argumentsJSON: #"{"path":"done.txt","content":"ready\n"}"#)
+                                ],
+                                AgentUsage()))
+                    } else {
+                        continuation.yield(.reasoning("over-checking heredoc lines"))
+                        continuation.yield(.finished([], limited))
+                    }
+                    continuation.finish()
+                }
+            }
+            let (_, ending) = try await session.send("task")
+            #expect(calls == 3)
+            #expect(approver.asked.count == 1)
+            #expect(ending == .outputLimit(changed: true))
+            #expect(read("done.txt") == "ready\n")
+        }
+
+        // 3. Repeated text twice without edits -> .repeatedOutput(changed: false), 2 requests total.
+        do {
+            var calls = 0
+            let loopText = String(repeating: "repeating the exact same clause without acting; ", count: 8)
+            let (tools, _) = tools()
+            let session = AgentSession(tools: tools, maxTurns: 10, output: SilentOutput()) { _, _ in
+                calls += 1
+                return AsyncThrowingStream { continuation in
+                    continuation.yield(.text("Partial. " + loopText))
+                    continuation.yield(.finished([], AgentUsage()))
+                    continuation.finish()
+                }
+            }
+            let (answer, ending) = try await session.send("task")
+            #expect(calls == 2)
+            #expect(ending == .repeatedOutput(changed: false))
+            #expect(answer == "Partial.")
+        }
+    }
+
+    @Test func recoveryPreservesUserRefusalsAndCancellationCleanup() async throws {
+        try write("safe.txt", "original\n")
+        let loopChunk = String(repeating: "need to edit safe.txt right away without looping; ", count: 8)
+
+        // Refusal after recovery still blocks the edit.
+        var step = 0
+        let (tools, approver) = tools([.no])
+        let session = AgentSession(tools: tools, maxTurns: 10, output: SilentOutput()) { _, _ in
+            step += 1
+            let now = step
+            return AsyncThrowingStream { continuation in
+                if now == 1 {
+                    continuation.yield(.reasoning(loopChunk))
+                    continuation.yield(.finished([], AgentUsage()))
+                } else if now == 2 {
+                    continuation.yield(
+                        .finished(
+                            [
+                                AgentToolCall(
+                                    id: "e1", name: "edit_file",
+                                    argumentsJSON: #"{"path":"safe.txt","old_text":"original","new_text":"changed"}"#)
+                            ],
+                            AgentUsage()))
+                } else {
+                    continuation.yield(.text("Left safe.txt untouched after refusal."))
+                    continuation.yield(.finished([], AgentUsage()))
+                }
+                continuation.finish()
+            }
+        }
+        let (answer, ending) = try await session.send("edit safe.txt")
+        #expect(ending == .answered && answer.contains("untouched"))
+        #expect(approver.asked.count == 1)
+        #expect(read("safe.txt") == "original\n")
+
+        // Cancellation during the recovery request leaves no trailing user message in transcript.
+        var cancelStep = 0
+        let (cancelTools, _) = self.tools()
+        let cancelSession = AgentSession(tools: cancelTools, maxTurns: 10, output: SilentOutput()) { _, _ in
+            cancelStep += 1
+            let now = cancelStep
+            return AsyncThrowingStream { continuation in
+                if now == 1 {
+                    continuation.yield(.reasoning(loopChunk))
+                    continuation.yield(.finished([], AgentUsage()))
+                    continuation.finish()
+                } else {
+                    let task = Task {
+                        try? await Task.sleep(for: .seconds(5))
+                        continuation.finish(throwing: CancellationError())
+                    }
+                    continuation.onTermination = { _ in task.cancel() }
+                }
+            }
+        }
+        let running = Task { try await cancelSession.send("start") }
+        try await Task.sleep(for: .milliseconds(50))
+        running.cancel()
+        await #expect(throws: Error.self) { try await running.value }
+        #expect(cancelSession.messages.last?["role"] as? String != "user")
     }
 }
