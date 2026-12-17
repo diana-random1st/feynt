@@ -107,11 +107,23 @@ public final class AgentTools: @unchecked Sendable {
             required: ["pattern"]),
         function(
             "edit_file",
-            "Replace one exact occurrence of old_text with new_text in a file. old_text must occur "
-                + "exactly once: include enough surrounding lines to make it unique.",
-            ["path": string("File path"), "old_text": string("Exact text to replace"),
-             "new_text": string("Replacement text")],
-            required: ["path", "old_text", "new_text"]),
+            "Replace exact text in a file. Put every change to the file in one call. Each old_text "
+                + "must occur exactly once in the file as it is now: include enough surrounding lines "
+                + "to make it unique. Nothing is written unless every edit fits.",
+            ["path": string("File path"),
+             "edits": [
+                 "type": "array",
+                 "description": #"The replacements, as [{"old_text": "exact text to replace", "new_text": "replacement"}]. "#
+                     + "They must not overlap: changes to the same lines go in one edit.",
+                 "items": [
+                     "type": "object",
+                     "properties": [
+                         "old_text": string("Exact text to replace"), "new_text": string("Replacement text"),
+                     ],
+                     "required": ["old_text", "new_text"],
+                 ] as [String: Any],
+             ] as [String: Any]],
+            required: ["path", "edits"]),
         function(
             "write_file", "Create a file or replace its whole content. Use edit_file to change part of a file.",
             ["path": string("File path"), "content": string("The whole new content")],
@@ -253,36 +265,98 @@ public final class AgentTools: @unchecked Sendable {
         return ToolOutcome(text: Self.clipped(body), isError: false, note: "\(matches.count) matches")
     }
 
+    /// One replacement of an `edit_file` call.
+    private struct Replacement {
+        let old: String
+        let new: String
+    }
+
+    /// The replacements an `edit_file` call asks for: the `edits` list, or the single
+    /// `old_text` / `new_text` pair the tool took before it had a list.
+    ///
+    /// A list, because one replacement a call cost a request for every place a change
+    /// touched: on a 35-file repository half of the model's edits were second and third
+    /// calls on a file it had just edited. A model that writes the list as a JSON string
+    /// is read as if it had written the list.
+    private func replacements(_ arguments: [String: Any]) throws -> [Replacement] {
+        var listed = arguments["edits"]
+        if let string = listed as? String, let parsed = try? JSONSerialization.jsonObject(with: Data(string.utf8)) {
+            listed = parsed
+        }
+        guard let listed else {
+            guard arguments["old_text"] != nil else {
+                throw Failure(message: #"edit_file needs "edits": [{"old_text": "...", "new_text": "..."}]"#)
+            }
+            let old = try text(arguments, "old_text")
+            guard !old.isEmpty else { throw Failure(message: "old_text is empty; use write_file to create a file") }
+            return [Replacement(old: old, new: try text(arguments, "new_text"))]
+        }
+        guard let items = listed as? [[String: Any]], !items.isEmpty else {
+            throw Failure(message: #""edits" must be a list like [{"old_text": "...", "new_text": "..."}]"#)
+        }
+        return try items.enumerated().map { index, item in
+            guard let old = item["old_text"] as? String, let new = item["new_text"] as? String else {
+                throw Failure(
+                    message: "edit \(index + 1) needs \"old_text\" and \"new_text\"; it has "
+                        + item.keys.sorted().joined(separator: ", "))
+            }
+            guard !old.isEmpty else {
+                throw Failure(message: "old_text of edit \(index + 1) is empty; use write_file to create a file")
+            }
+            return Replacement(old: old, new: new)
+        }
+    }
+
     private func editFile(_ arguments: [String: Any]) async throws -> ToolOutcome {
         let path = try text(arguments, "path")
-        let old = try text(arguments, "old_text")
-        let new = try text(arguments, "new_text")
+        let edits = try replacements(arguments)
         let url = try writable(path)
         let name = workspace.display(url)
-        guard !old.isEmpty else { throw Failure(message: "old_text is empty; use write_file to create a file") }
-        /// The file with the one occurrence replaced, or why not.
+        /// The file with every replacement made, or why not. Each old_text is looked up in
+        /// the file as it is, not as the replacements before it would leave it, so the
+        /// order of the list does not matter and nothing is written unless all of them fit.
         func edited() throws -> String {
             let content = try self.content(of: url)
-            let count = content.components(separatedBy: old).count - 1
-            guard count == 1 else {
-                throw Failure(
-                    message: count == 0
-                        ? "old_text does not occur in \(name); read the file and copy the text exactly"
-                        : "old_text occurs \(count) times in \(name), on lines "
-                            + Self.lines(of: old, in: content).prefix(10).map(String.init).joined(separator: ", ")
-                            + (count > 10 ? " and \(count - 10) more" : "")
-                            + "; include the line before or after the one you mean")
+            var found: [(range: Range<String.Index>, new: String, number: Int)] = []
+            for (index, edit) in edits.enumerated() {
+                let label = edits.count == 1 ? "old_text" : "old_text of edit \(index + 1)"
+                let count = content.components(separatedBy: edit.old).count - 1
+                guard count == 1, let range = content.range(of: edit.old) else {
+                    throw Failure(
+                        message: count == 0
+                            ? "\(label) does not occur in \(name); read the file and copy the text exactly"
+                            : "\(label) occurs \(count) times in \(name), on lines "
+                                + Self.lines(of: edit.old, in: content).prefix(10).map(String.init).joined(separator: ", ")
+                                + (count > 10 ? " and \(count - 10) more" : "")
+                                + "; include the line before or after the one you mean")
+                }
+                found.append((range, edit.new, index + 1))
             }
-            return content.replacingOccurrences(of: old, with: new)
+            found.sort { $0.range.lowerBound < $1.range.lowerBound }
+            for (first, second) in zip(found, found.dropFirst()) where first.range.upperBound > second.range.lowerBound {
+                throw Failure(
+                    message: "edits \(first.number) and \(second.number) overlap in \(name); make them one edit")
+            }
+            var result = ""
+            var cursor = content.startIndex
+            for piece in found {
+                result += content[cursor ..< piece.range.lowerBound]
+                result += piece.new
+                cursor = piece.range.upperBound
+            }
+            return result + content[cursor...]
         }
         _ = try edited()
-        let summary = "edit \(AgentText.visible(name))\n" + Self.change(old: old, new: new)
+        let summary = "edit \(AgentText.visible(name))\n"
+            + edits.map { Self.change(old: $0.old, new: $0.new) }.joined(separator: "\n")
         if let refused = await refusal(.edit, summary) { return ToolOutcome(text: refused, isError: true, note: "refused") }
         // The user took a while to answer: the path is checked and the file read again, so
         // neither a folder swapped for a link nor their own edit in between is written over.
         guard try writable(path) == url else { throw Failure(message: "\(name) moved while waiting for approval") }
         try Data(try edited().utf8).write(to: url, options: .atomic)
-        return ToolOutcome(text: "Edited \(name).", isError: false, note: "edited")
+        return ToolOutcome(
+            text: edits.count == 1 ? "Edited \(name)." : "Edited \(name): \(edits.count) changes.", isError: false,
+            note: "edited")
     }
 
     private func writeFile(_ arguments: [String: Any]) async throws -> ToolOutcome {

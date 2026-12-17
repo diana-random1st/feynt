@@ -252,6 +252,46 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(approver.asked.isEmpty)
     }
 
+    @Test func severalEditsToAFileGoInOneCallOrNotAtAll() async throws {
+        let original = "a = 1\nb = 2\nc = 3\nd = 4\n"
+        try write("m.txt", original)
+        let (tools, approver) = tools([.yes])
+        // Listed out of file order: each old_text is found in the file as it is.
+        let both = await tools.run("edit_file", argumentsJSON: json([
+            "path": "m.txt",
+            "edits": [["old_text": "c = 3", "new_text": "c = 30"], ["old_text": "a = 1", "new_text": "a = 10\na2 = 11"]],
+        ]))
+        #expect(!both.isError && both.text == "Edited m.txt: 2 changes.")
+        #expect(read("m.txt") == "a = 10\na2 = 11\nb = 2\nc = 30\nd = 4\n")
+        #expect(approver.asked.count == 1)
+        #expect(approver.asked[0].1.contains("- c = 3") && approver.asked[0].1.contains("+ a = 10"))
+
+        try write("m.txt", original)
+        let (auto, _) = self.tools(auto: .all)
+        let oneMissing = await auto.run("edit_file", argumentsJSON: json([
+            "path": "m.txt", "edits": [["old_text": "a = 1", "new_text": "a = 9"], ["old_text": "z = 0", "new_text": "z = 1"]],
+        ]))
+        #expect(oneMissing.isError && oneMissing.text.contains("old_text of edit 2 does not occur"))
+        let overlapping = await auto.run("edit_file", argumentsJSON: json([
+            "path": "m.txt", "edits": [["old_text": "a = 1\nb = 2", "new_text": "x"], ["old_text": "b = 2\nc = 3", "new_text": "y"]],
+        ]))
+        #expect(overlapping.isError && overlapping.text.contains("edits 1 and 2 overlap"))
+        let unnamed = await auto.run("edit_file", argumentsJSON: json([
+            "path": "m.txt", "edits": [["start_line": "1", "new_text": "x"]],
+        ]))
+        #expect(unnamed.isError && unnamed.text.contains("edit 1 needs"))
+        let empty = await auto.run("edit_file", argumentsJSON: json(["path": "m.txt", "edits": [[String: Any]]()]))
+        #expect(empty.isError)
+        #expect(read("m.txt") == original)
+
+        // A list written as a JSON string is the list.
+        let asString = await auto.run("edit_file", argumentsJSON: json([
+            "path": "m.txt", "edits": #"[{"old_text": "d = 4", "new_text": "d = 40"}]"#,
+        ]))
+        #expect(!asString.isError && asString.text == "Edited m.txt.")
+        #expect(read("m.txt") == "a = 1\nb = 2\nc = 3\nd = 40\n")
+    }
+
     @Test func readingNumbersLinesAndPages() async throws {
         try write("a.txt", (1 ... 10).map { "line \($0)" }.joined(separator: "\n"))
         let (tools, _) = tools()

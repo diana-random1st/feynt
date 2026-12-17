@@ -169,8 +169,10 @@ public final class AgentSession {
         - Look before you change: find the code with grep and list_files, and read a file \
         before you edit it. Ask for several files or searches in one reply when you already \
         know you need them.
-        - Make the smallest change that does the task. Use edit_file for a change inside a \
-        file; old_text must be copied exactly from the file and be unique in it.
+        - Make the smallest change that does the task, and leave the tests as they are unless \
+        the task is about them. Use edit_file for a change inside a file, with all of that \
+        file's changes in one call; each old_text must be copied exactly from the file and be \
+        unique in it.
         - After changing code, run the project's tests or build with bash when it has them, \
         and fix what you broke. When they cannot run here, do not look for another way to \
         check: finish, and say it was not checked.
