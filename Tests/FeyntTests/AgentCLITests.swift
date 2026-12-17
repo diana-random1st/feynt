@@ -224,6 +224,10 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(byGlob.text == "src/main.swift")
         let none = await tools.run("list_files", argumentsJSON: json(["pattern": "src/*.js"]))
         #expect(none.text == "No files match.")
+        for folder in ["src", "src/"] {
+            let inFolder = await tools.run("grep", argumentsJSON: json(["pattern": "answer", "files": folder]))
+            #expect(inFolder.text == "src/main.swift:1: let answer = 42")
+        }
     }
 
     // MARK: - Edits
@@ -706,6 +710,13 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(try !matches("Sources/*.swift", "Sources/App/main.swift"))
         #expect(try !matches("*.swift", "main.swift.bak"))
         #expect(try matches("a?.txt", "a1.txt"))
+        // A folder searches what is inside it, with or without the trailing slash.
+        #expect(try matches("Sources/App", "Sources/App/Deep/main.swift"))
+        #expect(try matches("Sources/App/", "Sources/App/main.swift"))
+        #expect(try matches("App", "Sources/App/main.swift"))
+        #expect(try !matches("Sources/App", "Sources/AppKit/main.swift"))
+        #expect(try !matches("Sources/Ap", "Sources/App/main.swift"))
+        #expect(try matches("Sources/main.swift", "Sources/main.swift"))
     }
 
     // MARK: - Loop & output-limit guards

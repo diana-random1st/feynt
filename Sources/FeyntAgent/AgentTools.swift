@@ -100,10 +100,10 @@ public final class AgentTools: @unchecked Sendable {
             required: ["path"]),
         function(
             "list_files", "List files in the working folder, optionally only those matching a glob.",
-            ["pattern": string("Glob such as Sources/**/*.swift")], required: []),
+            ["pattern": string("Glob such as Sources/**/*.swift, or a folder")], required: []),
         function(
             "grep", "Search file contents with a regular expression. Returns path:line: text.",
-            ["pattern": string("Regular expression"), "files": string("Glob limiting which files are searched")],
+            ["pattern": string("Regular expression"), "files": string("Glob or folder limiting which files are searched")],
             required: ["pattern"]),
         function(
             "edit_file",
@@ -426,8 +426,12 @@ public final class AgentTools: @unchecked Sendable {
     }
 
     /// `**` crosses folders, `*` and `?` stay inside one name. A pattern without a slash
-    /// matches the file name anywhere.
-    static func glob(_ pattern: String) throws -> NSRegularExpression {
+    /// matches the file name anywhere. A pattern whose last name has no wildcard also matches
+    /// everything inside a folder of that name, so `Sources/Tools` and `Sources/Tools/` search
+    /// the folder instead of matching nothing.
+    static func glob(_ original: String) throws -> NSRegularExpression {
+        var pattern = original
+        while pattern.count > 1, pattern.hasSuffix("/") { pattern.removeLast() }
         var expression = ""
         var index = pattern.startIndex
         while index < pattern.endIndex {
@@ -452,11 +456,13 @@ public final class AgentTools: @unchecked Sendable {
             }
             index = pattern.index(after: index)
         }
+        let last = pattern.split(separator: "/").last ?? ""
+        if !last.contains("*"), !last.contains("?") { expression += "(?:/.*)?" }
         let anchored = pattern.contains("/") ? "^\(expression)$" : "(?:^|/)\(expression)$"
         do {
             return try NSRegularExpression(pattern: anchored)
         } catch {
-            throw Failure(message: "\(pattern) is not a valid glob")
+            throw Failure(message: "\(original) is not a valid glob")
         }
     }
 
