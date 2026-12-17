@@ -5,18 +5,18 @@ import Foundation
 /// Two tiers, which is what an agent needs: one strong model for the work itself, and
 /// small fast ones for what it hands off - summarise, extract, classify. Every entry was
 /// measured against its own plain decode, warm, and keeps a drafter only if speculation
-/// speeds it up; today only Qwen4 does, with its own MTP head (the reasons are on each
-/// entry).
+/// speeds it up (the reasons are on each entry).
 ///
-/// Dropped on 2026-12-07: Qwen3.6-35B-A3B Uncensored, and Qwen3.8-27B in its three rows
-/// (DFlash 2, NVIDIA's 4B draft, harness-hub's pi adapter), which were one 16 GB copy of
-/// the weights listed three times. On Qwen's own agent benchmarks Qwen4-35B-A3B leads the
-/// 27B by a wide margin - DeepSWE 61.8 against 42.2, Terminal Bench 21.2 against 5.6,
-/// APEX Agents 59.0 against 47.5 - and here it decodes ~113 tok/s against the 27B's 35-40
-/// with a drafter. Qwen4 is the next generation of the 3.6's 35B-A3B; the 3.6 was faster
-/// on code with its drafter (225-230 tok/s), and the low-memory mode, written for its
-/// shape, has no model to run until a Qwen4 port exists. Their measurements stay in this
-/// file's history.
+/// Qwen4-35B-A3B is the default. On Qwen's own agent benchmarks it leads the 27B by a wide
+/// margin - DeepSWE 61.8 against 42.2, Terminal Bench 21.2 against 5.6, APEX Agents 59.0
+/// against 47.5 - and here it decodes ~113 tok/s against the 27B's 35-40 with a drafter.
+///
+/// Qwen3.6-35B-A3B Uncensored and Qwen3.8-27B (uncensored, stock with DFlash 2, with
+/// NVIDIA's 4B draft, with harness-hub's pi adapter) left the catalog on 2026-12-07 for
+/// Qwen4 and came back on 2026-12-17. Dropping them left nothing between 34 GB of Qwen4
+/// and the 4B: a machine without the memory for Qwen4 lost its strong model, and the
+/// low-memory mode, written for the 3.6's shape, lost the only model it runs. Their
+/// numbers were measured before the Metal decoder and are dated on each entry.
 
 /// How a model's drafter proposes tokens.
 enum DrafterKind: Hashable {
@@ -57,7 +57,7 @@ struct ModelSpec: Identifiable, Hashable {
     var adapterRepo: String? = nil
     var adapterApproximateBytes: Int64 = 0
     /// Runs in the low-memory mode (experts streamed from the SSD by ``StreamingMoEEngine``)
-    /// when that is switched on. Only the 35B-A3B: the runtime is written for its shape.
+    /// when that is switched on. Only the Qwen3.6 35B-A3B: the runtime is written for its shape.
     var lowMemory: Bool = false
     /// The only files of the repository's root to download; `nil` for all of them.
     var files: [String]? = nil
@@ -211,9 +211,146 @@ enum ModelCatalog {
         bestFor: "the default: code, agent work, up to 128k tokens; uncensored",
         drafterKind: .mtpHead)
 
+    /// The cap of the five entries that came back on 2026-12-17. They ran uncapped before
+    /// they left, and nobody has measured their footprint per thousand tokens since, so this
+    /// is Qwen4's ceiling borrowed as an upper bound, not a number that keeps any of them
+    /// inside a memory budget. A machine short on memory should stay well under it.
+    private static let restoredContextLimit = 131_072
+
+    /// The previous generation of the default, and the strong model for a machine that has
+    /// no room for Qwen4: 19.6 GB of weights against 33.9, and the only entry the low-memory
+    /// mode runs. A MoE that reads ~3B of its 35B parameters per token, so even its plain
+    /// decode (106-109 tok/s) beats what the dense 27B reaches with speculation.
+    ///
+    /// Speculation used to buy only 1.1x here (86.2 -> 95 tok/s, 3.74 accepted per round),
+    /// because the drafter was trained against the original weights and this is an
+    /// abliterated variant of them. The kernel and chain-by-default work since then moved
+    /// it to 225-230 tok/s at 9.27 accepted per round - 2.1x.
+    ///
+    /// The pairing below is tuned for an agent, and that is a trade rather than a free win.
+    /// Measured on 2026-10-04, interleaved runs, spread under 1% within each configuration:
+    ///
+    ///                                   agent    short code   long ctx   prose
+    ///     z-lab DFlash 1, block 16      84.8     184.9        65.8       110.8  tok/s
+    ///     incoai DFlash 2 at 4 bits     97.8     201.7        73.5       100.2
+    ///
+    /// "agent" is 5.3k tokens of this repository's own source with a request to write code
+    /// against it - the shape an agent actually sends. DFlash 2 wins it by 15% and accepts
+    /// more per round there (3.22 against 3.07), and loses prose by 10%. Prose is what an
+    /// agent does not write.
+    ///
+    /// The drafter runs as published. Quantising it was measured and dropped: four bits
+    /// beat bf16 on one agent prompt by 6% and lost to it on another by 5%, and a round of
+    /// the stand kept bf16 over four bits and then eight bits over bf16, each at P=1.00.
+    /// That is the signature of noise, not of a knob. What the experiment did settle is
+    /// that the round is not bound by the drafter's bytes: four bits leave a quarter of
+    /// them, and dropping the other three quarters produced no consistent gain in either
+    /// direction. What that rules out is the drafter's weight traffic. It does not
+    /// establish what the cost *is* - that needs a per-round decomposition, which nothing
+    /// here measures yet.
+    ///
+    /// The width is the knob that matters here and it is not in this file. At cap 3 the
+    /// agent workload runs 117.7-118.9 tok/s against 86.6-88.4 at the default, +36%, while
+    /// short code falls from 221-229 to 154-157. The drafter accepts about three tokens
+    /// over a long context and drafts seven, so four verified rows a round are thrown
+    /// away; on a short templated prompt it accepts six and the same narrowing throws the
+    /// speedup away instead. Neither the cap nor the generator's gate reads the context
+    /// length, which is what would let both workloads have it.
+    static let uncensoredMoE = ModelSpec(
+        id: "uncensored-moe",
+        title: "Qwen3.6-35B-A3B Uncensored",
+        subtitle: "MoE, uncensored, 20 GB, low-memory mode",
+        repo: "froggeric/Qwen3.6-35B-A3B-Uncensored-Heretic-MLX-4bit",
+        approximateBytes: 19_600_000_000,
+        drafterRepo: "incoai/Qwen3.6-35B-A3B-DFlash2",
+        drafterApproximateBytes: 1_053_000_000,
+        contextLimit: restoredContextLimit,
+        bestFor: "code and agent work where Qwen4 does not fit in memory; fastest on code (200+ tok/s with speculation)",
+        lowMemory: true)
+
+    private static let dflash2_27B = "incoai/Qwen3.8-27B-DFlash2"
+
+    /// The dense 27B, 16 GB: slower than either MoE and behind Qwen4 on agent benchmarks,
+    /// kept for careful prose and for machines where 16 GB is what there is. Four rows share
+    /// two copies of the weights: this ablated one, and the stock one under three helpers.
+    static let uncensored = ModelSpec(
+        id: "uncensored",
+        title: "Qwen3.8-27B Uncensored",
+        subtitle: "uncensored",
+        repo: "orcarouter/Qwen3.8-27B-Uncensored-MLX",
+        approximateBytes: 16_100_000_000,
+        drafterRepo: dflash2_27B,
+        drafterApproximateBytes: 3_800_000_000,
+        contextLimit: restoredContextLimit,
+        bestFor: "careful writing and reasoning when speed matters less; uncensored")
+
+    static let stock = ModelSpec(
+        id: "stock",
+        title: "Qwen3.8-27B",
+        subtitle: "stock",
+        repo: "mlx-community/Qwen3.8-27B-4bit",
+        approximateBytes: 16_000_000_000,
+        drafterRepo: dflash2_27B,
+        drafterApproximateBytes: 3_700_000_000,
+        contextLimit: restoredContextLimit,
+        bestFor: "careful writing and reasoning when speed matters less")
+
+    /// The same Qwen3.8-27B with NVIDIA's external draft instead of DFlash 2: a complete
+    /// Qwen3.5-4B trained on the target's outputs, drafting one token per forward.
+    ///
+    /// It guesses far better and each round costs more. Greedy, measured 2026-11-18 on the
+    /// same target, accepted per round (deterministic, independent of machine load):
+    ///
+    ///                         code    prose   README summary
+    ///     DFlash 2            5.94    1.70    2.70
+    ///     NVIDIA, 7 drafts    7.00    2.75    2.81
+    ///     NVIDIA, 15 drafts  15.00    3.00    3.40
+    ///
+    /// The draft costs ~0.45 of a verify per round against ~0.23 for DFlash's single block
+    /// forward. Decode tok/s, three interleaved runs each, spread under 10%:
+    ///
+    ///                         code          prose
+    ///     DFlash 2            61.6-62.9     19.6-21.1
+    ///     NVIDIA, 7 drafts    44.7-49.2     21.3-24.9
+    ///     NVIDIA, 15 drafts   53.2-54.9     13.0-14.3
+    ///
+    /// So DFlash stays the default and wins code; this entry is ~12% faster on prose. Seven
+    /// drafts (one tile of the small-M verify kernel) is what runs here. Published bf16,
+    /// quantised to 4 bits at load.
+    static let stockNvidiaDraft = ModelSpec(
+        id: "stock-nvidia-draft",
+        title: "Qwen3.8-27B · NVIDIA draft",
+        subtitle: "stock, NVIDIA 4B draft",
+        repo: "mlx-community/Qwen3.8-27B-4bit",
+        approximateBytes: 16_000_000_000,
+        drafterRepo: "nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft",
+        drafterApproximateBytes: 8_430_000_000,
+        contextLimit: restoredContextLimit,
+        bestFor: "prose and reasoning with the 27B; higher draft acceptance than DFlash 2",
+        drafterKind: .external)
+
+    /// Qwen3.8-27B with harness-hub's pi adapter: a LoRA (r 32) trained with RL as the
+    /// model behind the pi coding agent, thinking off. They report SWE-bench Pro hard 51
+    /// 29% -> 63% and Terminal-Bench 2.1 40% -> 56% under pi, with half the tool calls -
+    /// measured on bf16 weights; on these 4-bit ones the effect is not re-measured. Here
+    /// it visibly changes the answers (terse, command-first); plain decode ran 18.0 against
+    /// 20.6 tok/s without it, on a contended GPU.
+    static let pi = ModelSpec(
+        id: "pi",
+        title: "Qwen3.8-27B pi",
+        subtitle: "coding agent adapter",
+        repo: "mlx-community/Qwen3.8-27B-4bit",
+        approximateBytes: 16_000_000_000,
+        drafterRepo: dflash2_27B,
+        drafterApproximateBytes: 3_700_000_000,
+        contextLimit: restoredContextLimit,
+        bestFor: "the pi coding agent and terminal work: fewer tool calls; keep thinking off",
+        adapterRepo: "harness-hub/Qwen3.8-27B-pi-adapted",
+        adapterApproximateBytes: 638_000_000)
+
     static let defaultModel = qwen4Uncensored
 
-    static let all: [ModelSpec] = [qwen4Uncensored, small, tiny]
+    static let all: [ModelSpec] = [qwen4Uncensored, uncensoredMoE, uncensored, stock, stockNvidiaDraft, pi, small, tiny]
 
     /// The model the low-memory mode can run, or `nil` while the catalog has none.
     static var lowMemoryModel: ModelSpec? { all.first(where: \.lowMemory) }

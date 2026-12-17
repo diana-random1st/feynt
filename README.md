@@ -58,14 +58,16 @@ prefill is 28 times faster than cold, and the answer is identical to the charact
 
 ## Models
 
-Three, in two tiers: one strong model for the work itself, and two small fast ones for what
-an agent hands off. Every candidate was run against its own plain decode, warm, and keeps a
-drafter only where speculation speeds it up — today only the first does, with the model's
-own MTP head.
+Two tiers: one strong model for the work itself, and two small fast ones for what an agent
+hands off — plus the previous generation, for machines where the default does not fit.
+Every candidate was run against its own plain decode, warm, and keeps a drafter only where
+speculation speeds it up.
 
 | Model | On disk | Decode, M3 Max | For |
 |---|---:|---:|---|
 | Qwen4-35B-A3B Uncensored | 33.9 GB | ~100 tok/s, 63-83 at 53k | the default: code, agent work, up to 128k tokens |
+| Qwen3.6-35B-A3B Uncensored | 19.6 GB | 106-109 tok/s, 225-230 on code with its drafter | code and agent work where Qwen4 does not fit; low-memory mode |
+| Qwen3.8-27B, four rows | 16 GB | 35-40 tok/s with DFlash 2 | careful prose; NVIDIA draft and pi adapter variants |
 | Qwen3.5-4B | 3.0 GB | 108-121 tok/s | summaries and logs within 8 GB, up to 56k tokens |
 | Qwen3.5-2B | 1.7 GB | 241 tok/s | summarise, extract JSON, classify |
 
@@ -123,15 +125,35 @@ only 31-47 — a dense model reads all its weights for every token, the MoE abou
 It runs without a drafter: the 9B's accepted 1.6-1.8 tokens a round on summaries and slowed
 them down.
 
-### Dropped
+### The previous generation
 
-Qwen3.6-35B-A3B Uncensored and Qwen3.8-27B (with DFlash 2, with NVIDIA's draft, with the
-pi adapter) left the catalog on 2026-12-07, for Qwen4. The 3.6 was faster on code with its
-drafter (225-230 tok/s); the low-memory mode, written for its shape, has no model to run
-until it is ported to Qwen4. A model the catalog dropped stays on disk until it is deleted
-from the model window, under *No longer offered*. Earlier drops — Ornith-1.5-35B-A3B,
-Qwen3-Coder-Next, LFM2.5-8B-A1B, the 3.5 generation on DFlash 1 — and every measurement
-behind them are in this file's history.
+For a machine that has no room for Qwen4's 34 GB. These left the catalog on 2026-12-07 and
+came back on 2026-12-17: without them there was nothing between Qwen4 and the 4B. Their
+numbers were measured in October and November, before the Metal decoder, on an M3 Max.
+
+**Qwen3.6-35B-A3B Uncensored**, 19.6 GB, is the one to pick: the same kind of MoE as the
+default, 106-109 tok/s plain and 225-230 on code with its DFlash 2 drafter (2.1x, 9.27
+tokens accepted a round), which is faster on code than Qwen4. It is also the only model the
+low-memory mode runs.
+
+**Qwen3.8-27B**, 16 GB, is dense and slow next to either MoE: 14.6-18.6 tok/s plain, 35-40
+with DFlash 2. Four rows share two copies of the weights — the uncensored one, and the
+stock one with DFlash 2, with NVIDIA's 4B draft (about 12% faster on prose, slower on code),
+or with harness-hub's pi adapter for the pi coding agent.
+
+### Low-memory mode
+
+Settings → Memory → Low-memory mode keeps **Qwen3.6-35B-A3B** within 4 or 8 GB: the core
+of the model (1.4 GB) stays resident and the routed experts are read from the SSD as the
+router picks them, on Feynt's own Metal kernels (the approach of
+[TurboFieldfare](https://github.com/drumih/turbo-fieldfare)). Text only, prompts up to 8k
+tokens, greedy, the same output as the MLX engine. Measured with the page cache warm:
+about 36 tok/s at 4 GB (3.2-3.5 GB footprint) and 50 at 8 GB. Prompts are still read a
+token at a time, 12-35 tok/s, so a long prompt takes a while.
+
+Earlier drops — Ornith-1.5-35B-A3B, Qwen3-Coder-Next, LFM2.5-8B-A1B, the 3.5 generation on
+DFlash 1 — and every measurement behind them are in this file's history. A model the catalog
+dropped stays on disk until it is deleted from the model window, under *No longer offered*.
 
 Weights that are already on disk are found before the app offers to download anything.
 Models live in `~/Library/Application Support/Feynt/models`.

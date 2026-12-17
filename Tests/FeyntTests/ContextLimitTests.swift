@@ -22,6 +22,7 @@ import Testing
         #expect(ModelCatalog.qwen4Uncensored.contextLimit == 131_072)
         #expect(ModelCatalog.small.contextLimit == 56_000)
         #expect(ModelCatalog.tiny.contextLimit == 120_000)
+        #expect(ModelCatalog.uncensoredMoE.contextLimit == 131_072)
         #expect(ModelCatalog.all.allSatisfy { $0.contextLimit != nil })
     }
 }
