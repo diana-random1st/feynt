@@ -348,9 +348,30 @@ enum ModelCatalog {
         adapterRepo: "harness-hub/Qwen3.8-27B-pi-adapted",
         adapterApproximateBytes: 638_000_000)
 
+    /// The default's weights with harness-hub's pi adapter for Qwen4-35B-A3B: a LoRA (r 32,
+    /// alpha 64) on q, k, v and o of the ten full-attention layers, trained with RL as the
+    /// model behind the pi coding agent. On feynt-agent-bench (30 tasks, these 4-bit
+    /// weights, one run each, 2026-12-19) it solved as many tasks with 19% fewer output
+    /// tokens under Feynt's agent, and 29 against 28 under pi. The Metal decoder adds the
+    /// adapter in its projections, so it decodes at the base model's speed.
+    static let qwen4Pi = ModelSpec(
+        id: "qwen4-pi",
+        title: "Qwen4-35B-A3B pi",
+        subtitle: "uncensored, coding agent adapter",
+        repo: qwen4Uncensored.repo,
+        approximateBytes: qwen4Uncensored.approximateBytes,
+        drafterRepo: qwen4Uncensored.drafterRepo,
+        drafterApproximateBytes: qwen4Uncensored.drafterApproximateBytes,
+        drafterFiles: qwen4Uncensored.drafterFiles,
+        contextLimit: qwen4Uncensored.contextLimit,
+        bestFor: "agent work in pi or feynt: shorter replies, fewer tool calls",
+        drafterKind: .mtpHead,
+        adapterRepo: "harness-hub/Qwen4-35B-A3B-pi-adapted",
+        adapterApproximateBytes: 28_700_000)
+
     static let defaultModel = qwen4Uncensored
 
-    static let all: [ModelSpec] = [qwen4Uncensored, uncensoredMoE, uncensored, stock, stockNvidiaDraft, pi, small, tiny]
+    static let all: [ModelSpec] = [qwen4Uncensored, qwen4Pi, uncensoredMoE, uncensored, stock, stockNvidiaDraft, pi, small, tiny]
 
     /// The model the low-memory mode can run, or `nil` while the catalog has none.
     static var lowMemoryModel: ModelSpec? { all.first(where: \.lowMemory) }

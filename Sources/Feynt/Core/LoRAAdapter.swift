@@ -1,5 +1,6 @@
 import Foundation
 import MLX
+import MLXLLM
 import MLXNN
 
 /// A PEFT LoRA adapter applied at run time on top of 4-bit weights.
@@ -28,14 +29,7 @@ enum LoRAAdapter {
     /// layers were adapted.
     @discardableResult
     static func apply(directory: URL, to model: Module, renaming prefix: (from: String, to: String)) throws -> Int {
-        let configData = try Data(contentsOf: directory.appending(component: "adapter_config.json"))
-        guard let config = try JSONSerialization.jsonObject(with: configData) as? [String: Any],
-            (config["peft_type"] as? String)?.uppercased() == "LORA",
-            let rank = config["r"] as? Int, let alpha = (config["lora_alpha"] as? NSNumber)?.floatValue
-        else { throw Failure.unsupported("not a PEFT LoRA config") }
-        if config["use_dora"] as? Bool == true { throw Failure.unsupported("DoRA") }
-        let scale = (config["use_rslora"] as? Bool == true) ? alpha / Float(rank).squareRoot() : alpha / Float(rank)
-
+        let scale = try scale(directory)
         let weights = try MLX.loadArrays(url: directory.appending(component: "adapter_model.safetensors"))
         var pairs: [String: (a: MLXArray?, b: MLXArray?)] = [:]
         for (key, value) in weights {
@@ -59,6 +53,50 @@ enum LoRAAdapter {
         model.update(modules: ModuleChildren.unflattened(updates))
         eval(updates.map { ($0.1 as! AdaptedLinear).loraA })
         return updates.count
+    }
+
+    /// Qwen4: the adapter goes into the model beside its projections rather than around
+    /// them, so the fused q/k/v projection and the Metal decoder keep serving it. Only the
+    /// full-attention layers' q, k, v and o can take one. Returns how many projections
+    /// were adapted.
+    @discardableResult
+    static func apply(directory: URL, to model: Qwen4ExpModel) throws -> Int {
+        let scale = try scale(directory)
+        let weights = try MLX.loadArrays(url: directory.appending(component: "adapter_model.safetensors"))
+        var pairs: [String: (a: MLXArray?, b: MLXArray?)] = [:]
+        for (key, value) in weights {
+            let isA = key.hasSuffix(".lora_A.weight"), isB = key.hasSuffix(".lora_B.weight")
+            guard isA || isB else { continue }
+            let path = String(key.dropLast(".lora_A.weight".count))
+            // PEFT's layout as is: A [r, in], B [out, r].
+            if isA { pairs[path, default: (nil, nil)].a = value } else { pairs[path, default: (nil, nil)].b = value }
+        }
+        for (path, pair) in pairs.sorted(by: { $0.key < $1.key }) {
+            guard let a = pair.a, let b = pair.b else { throw Failure.unsupported("\(path) lacks lora_A or lora_B") }
+            // ...layers.<n>.self_attn.<projection>
+            let parts = path.split(separator: ".")
+            guard parts.count >= 4, parts[parts.count - 4] == "layers", parts[parts.count - 2] == "self_attn",
+                let layer = Int(parts[parts.count - 3])
+            else { throw Failure.missingModule(path) }
+            do {
+                try model.installAttentionLoRA(
+                    layer: layer, projection: String(parts[parts.count - 1]), a: a, b: b, scale: scale)
+            } catch {
+                throw Failure.unsupported("\(path): \(error.localizedDescription)")
+            }
+        }
+        return pairs.count
+    }
+
+    /// `alpha / r` from the adapter's config (`alpha / √r` for rsLoRA).
+    private static func scale(_ directory: URL) throws -> Float {
+        let configData = try Data(contentsOf: directory.appending(component: "adapter_config.json"))
+        guard let config = try JSONSerialization.jsonObject(with: configData) as? [String: Any],
+            (config["peft_type"] as? String)?.uppercased() == "LORA",
+            let rank = config["r"] as? Int, let alpha = (config["lora_alpha"] as? NSNumber)?.floatValue
+        else { throw Failure.unsupported("not a PEFT LoRA config") }
+        if config["use_dora"] as? Bool == true { throw Failure.unsupported("DoRA") }
+        return (config["use_rslora"] as? Bool == true) ? alpha / Float(rank).squareRoot() : alpha / Float(rank)
     }
 }
 

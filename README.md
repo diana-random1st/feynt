@@ -66,6 +66,7 @@ speculation speeds it up.
 | Model | On disk | Decode, M3 Max | For |
 |---|---:|---:|---|
 | Qwen4-35B-A3B Uncensored | 33.9 GB | ~100 tok/s, 63-83 at 53k | the default: code, agent work, up to 128k tokens |
+| Qwen4-35B-A3B pi | +27.5 MB | ~5% below the default | the same weights with harness-hub's pi adapter: agent work in pi or `feynt`, fewer output tokens |
 | Qwen3.6-35B-A3B Uncensored | 19.6 GB | 106-109 tok/s, 225-230 on code with its drafter | code and agent work where Qwen4 does not fit; low-memory mode |
 | Qwen3.8-27B, four rows | 16 GB | 35-40 tok/s with DFlash 2 | careful prose; NVIDIA draft and pi adapter variants |
 | Qwen3.5-4B | 3.0 GB | 108-121 tok/s | summaries and logs within 8 GB, up to 56k tokens |

@@ -114,13 +114,19 @@ actor DFlashEngine: InferenceEngine {
             drafter: head, draftExtraTokens: headTokens)
         // After the drafter: both loops swap the target's layers for the small-M kernel,
         // and a swap after the adapter would replace the adapted layers and drop it.
+        // Qwen4 takes it inside the model, before the Metal decoder is built on the first
+        // generation, which then decodes with it.
         if let adapterDirectory {
-            guard let target = Self.textModel(loaded) else {
-                throw EngineError.loadFailed("the adapter needs a Qwen3.5-family target")
-            }
             do {
-                let count = try LoRAAdapter.apply(
-                    directory: adapterDirectory, to: target, renaming: (from: "model.language_model.", to: "model."))
+                let count: Int
+                if let qwen4 = loaded.model as? Qwen4ExpModel {
+                    count = try LoRAAdapter.apply(directory: adapterDirectory, to: qwen4)
+                } else if let target = Self.textModel(loaded) {
+                    count = try LoRAAdapter.apply(
+                        directory: adapterDirectory, to: target, renaming: (from: "model.language_model.", to: "model."))
+                } else {
+                    throw LoRAAdapter.Failure.unsupported("the model is neither Qwen3.5-family nor Qwen4")
+                }
                 AppLog.write("applied adapter \(adapterDirectory.lastPathComponent) to \(count) layers")
             } catch {
                 // A model sold as adapted must not quietly answer as the base model.
