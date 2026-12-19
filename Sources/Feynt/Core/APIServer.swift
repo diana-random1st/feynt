@@ -137,6 +137,10 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             responder.sendJSON(status: 200, object: modelsPayload())
         case ("POST", "/v1/chat/completions"):
             handleCompletion(request, responder)
+        case ("POST", "/v1/messages"):
+            handleMessages(request, responder)
+        case ("POST", "/v1/messages/count_tokens"):
+            handleCountTokens(request, responder)
         case ("POST", "/load"):
             handleLoad(request, responder)
         case ("POST", "/mcp"):
@@ -259,7 +263,7 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
                 ])
             return
         }
-        metrics.requests += 1
+        countRequest()
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -271,6 +275,15 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
         // Same as the MCP route: a client that hangs up mid-answer - an agent interrupting a
         // turn - stops the generation instead of leaving it to finish for nobody.
         responder.onPeerClosed = { task.cancel() }
+    }
+
+    /// For the Anthropic route, which lives in its own file and cannot set `metrics`.
+    func countRequest() { metrics.requests += 1 }
+
+    /// Nil when the reply was cut short before the engine reported its counters.
+    func recordGeneration(_ stats: GenerationStats?) {
+        if let stats { metrics.record(stats) }
+        engine.generationFinished(stats)
     }
 
     /// Clients like pi name a model. With more than one resident the name decides which
@@ -346,8 +359,7 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             }
         }
 
-        metrics.record(stats)
-        engine.generationFinished(stats)
+        recordGeneration(stats)
 
         // A turn that ended in tool calls is not finished; a client that sees "stop" here
         // will treat the empty content as the answer and never run the tools.

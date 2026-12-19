@@ -201,6 +201,8 @@ dependencies. Requests are served strictly one at a time, because the GPU is not
 | Method | Path | What it does |
 |---|---|---|
 | POST | `/v1/chat/completions` | a plain answer, or SSE when `stream: true` |
+| POST | `/v1/messages` | the same, in Anthropic's Messages format |
+| POST | `/v1/messages/count_tokens` | an estimate of the request's input tokens |
 | GET | `/v1/models` | the model list |
 | GET | `/health` | `ok` / `loading` / `no_model` / `error` |
 | POST | `/load` | start loading a model (`model` optional) and answer at once |
@@ -223,6 +225,20 @@ text in the answer.
 curl http://127.0.0.1:19234/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"local","messages":[{"role":"user","content":"hello"}],"max_tokens":256}'
+```
+
+`/v1/messages` speaks Anthropic's Messages API on the same engine, prefix cache and tool-call
+parser, so Claude Code and the Anthropic SDKs need no translating proxy. Any model name a
+client sends, `claude-*` included, is answered by the model selected in Feynt; `x-api-key`
+is accepted and not checked. `system`, text, base64 images, `tool_use`, `tool_result`,
+`tools` with `input_schema`, `tool_choice: none`, `stop_sequences` and `stream` are honoured.
+`thinking` turns reasoning on or off, and its `budget_tokens` picks the level: up to 4,096
+is `low`, up to 16,384 `high`, above that `xhigh`. Earlier thinking blocks sent back are
+not replayed to the model, and `usage` reports prompt tokens the prefix cache served as
+`cache_read_input_tokens`. `count_tokens` estimates at four characters a token.
+
+```sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:19234 ANTHROPIC_API_KEY=local claude
 ```
 
 The listener stays up when the idle timeout unloads the weights, and a completion request
