@@ -509,6 +509,18 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         }
     }
 
+    @Test func anEmptyReplyIsAskedAgainThenAnError() async throws {
+        let (tools, _) = tools([])
+        let recovered = ScriptedModel([("", []), ("Done.", [])])
+        let first = AgentSession(tools: tools, maxTurns: 5, output: SilentOutput(), complete: recovered.complete)
+        let (answer, ending) = try await first.send("go")
+        #expect(answer == "Done." && ending == .answered && recovered.requests.count == 2)
+
+        let silent = ScriptedModel([("", []), ("", [])])
+        let second = AgentSession(tools: tools, maxTurns: 5, output: SilentOutput(), complete: silent.complete)
+        await #expect(throws: AgentClient.Failure.self) { try await second.send("go") }
+    }
+
     @Test func theLoopRunsToolsUntilTheModelAnswers() async throws {
         try write("sum.py", "def add(a, b):\n    return a - b\n")
         let model = ScriptedModel([

@@ -241,6 +241,7 @@ public final class AgentSession {
         var changed = false
         var commands = 0
         var recovered = false
+        var emptyRetried = false
         do {
             for turn in 0 ..< maxTurns {
                 let current = try await step()
@@ -300,6 +301,20 @@ public final class AgentSession {
                     }
                     messages.append(["role": "assistant", "content": reply])
                     return (reply, .outputLimit(changed: changed))
+                }
+
+                // Nothing generated at all: not an answer, and taking it for one ended a task
+                // with "exit 0" before its script had run. Asked once more, then an error.
+                if calls.isEmpty, current.usage.completionTokens == 0,
+                    (reply + current.reasoning).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    if !emptyRetried {
+                        emptyRetried = true
+                        output.requestStopped("the app sent an empty reply; asking again")
+                        continue
+                    }
+                    throw AgentClient.Failure(
+                        message: "the app sent an empty reply twice, with no tokens generated; Feynt's log may say why")
                 }
 
                 var message: [String: Any] = ["role": "assistant", "content": reply]
