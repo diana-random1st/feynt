@@ -47,7 +47,11 @@ final class HTTPResponder: @unchecked Sendable {
             peerGone = true
             return peerHandler
         }
-        handler?()
+        guard let handler else { return }
+        // A cancelled generation leaves no other trace; this line tells it apart from one
+        // that ended on its own.
+        AppLog.write("client closed the connection before the reply was finished; stopping it")
+        handler()
     }
 
     func send(status: Int, contentType: String, body: Data, headers: [String: String] = [:]) {

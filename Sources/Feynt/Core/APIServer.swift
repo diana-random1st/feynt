@@ -327,6 +327,7 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
         var reasoning = ""
         var toolCalls: [EngineToolCall] = []
         var stats = GenerationStats()
+        var finished = false
 
         if request.stream { responder.beginEventStream() }
 
@@ -356,7 +357,15 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
                 }
             case .finished(let value):
                 stats = value
+                finished = true
             }
+        }
+
+        // An agent once got an empty reply with zero usage and the log had nothing about it.
+        if !finished {
+            AppLog.write(
+                "chat request ended without the engine's finish: \(text.count) characters, "
+                    + "\(toolCalls.count) calls, cancelled \(Task.isCancelled)")
         }
 
         recordGeneration(stats)
