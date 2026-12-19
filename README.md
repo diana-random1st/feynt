@@ -336,10 +336,10 @@ Without a terminal to ask and without `--auto`, nothing is changed.
 
 Every shell command runs under `sandbox-exec`, approved or not: it can write only inside
 the folder and the temporary directories, cannot read `~/.ssh`, `~/.aws` and the other
-credential directories, and has no network until you open it - `--network` at start or
-`/network on` in a session - and then the internet only, not the sockets of tmux, Docker
-or the ssh agent. It is closed by default so that a model talked into reading something
-has nowhere to send it; a command that needed it is told so, and tells you. It cannot start a launchd
+credential directories, and reaches the internet but not the sockets of tmux, Docker or
+the ssh agent. `--no-network` at start or `/network off` in a session closes the internet
+too, so that a model talked into something by what it read has nowhere to send the
+folder; a command that needed it is told so, and tells you. It cannot start a launchd
 job, open an application, send an Apple event, change a preference, attach a debugger to
 another process or write the clipboard, it has no terminal to type into, and a job it
 leaves in the background is killed when the command ends. It cannot move the folder. File tools refuse paths outside the folder, credential files such

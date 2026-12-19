@@ -6,8 +6,8 @@ import Foundation
 ///
 /// Approval decides whether a command runs; this decides what it can reach once it does,
 /// which is the only limit left under `--auto all`. A command may write inside the folder
-/// and the temporary directories, may not read the credential locations, has no network
-/// unless the user opened it, and cannot hand work to something outside the sandbox:
+/// and the temporary directories, may not read the credential locations, reaches the network
+/// only when the caller allows it (the CLI does by default), and cannot hand work to something outside the sandbox:
 /// launchd jobs, LaunchServices, Apple events and the user's terminal are all closed.
 ///
 /// It is a guard against a model that was talked into something, not a wall against code

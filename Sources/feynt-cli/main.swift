@@ -16,7 +16,7 @@ let usage = """
 
     Options:
       --auto edits|all      do not ask before edits, or before edits and commands
-      --network             let shell commands reach the internet
+      --no-network          keep shell commands off the internet (open by default)
       --think <level>       how much the model reasons before it acts: off, low (the
                             default), high or xhigh
       --model <id>          a model other than the one selected in Feynt
@@ -36,7 +36,10 @@ struct Options {
     var task: String?
     var printMode = false
     var auto = AutoMode.none
-    var network = false
+    /// Open: the agent is used against live sites and package registries, and a closed
+    /// default made it fail there. The rest of the sandbox (credentials, writes outside
+    /// the folder, local sockets) stays closed either way.
+    var network = true
     /// Low, not off. Without reasoning the model took 18 to 32 requests for an edit in a
     /// project whose tests could not run, trying one check after another; with `low` it
     /// took 9 to 12 and half the time, and a task whose tests do run went from 8 requests
@@ -81,6 +84,7 @@ func parse(_ arguments: [String]) -> Options {
             }
             options.auto = mode
         case "--network": options.network = true
+        case "--no-network": options.network = false
         case "--think":
             // The level is optional, so only a word that is one is taken as it; `off` is
             // what /think calls no reasoning, and it used to be left over as a stray argument.

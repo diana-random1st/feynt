@@ -182,8 +182,8 @@ public final class AgentSession {
         python3. A command's output and exit status are the proof it worked: do not run \
         another command only to confirm it.
         - bash runs in a sandbox: it can write only inside the folder and temporary \
-        directories, cannot write .git/config or git hooks, and reaches the network only when \
-        the user has opened it; a command that needed it and found it closed says so. \
+        directories, cannot write .git/config or git hooks, and reaches the internet unless \
+        the user has closed it; a command that needed it and found it closed says so. \
         A background job does not outlive its command.
         - The user approves edits and commands. When a call is refused, do not repeat it: \
         say what you wanted to do and ask.
