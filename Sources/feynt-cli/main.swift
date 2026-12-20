@@ -17,6 +17,8 @@ let usage = """
     Options:
       --auto edits|all      do not ask before edits, or before edits and commands
       --no-network          keep shell commands off the internet (open by default)
+      --gui                 run shell commands without the sandbox, so they can drive
+                            apps with open and osascript
       --think <level>       how much the model reasons before it acts: off, low (the
                             default), high or xhigh
       --model <id>          a model other than the one selected in Feynt
@@ -40,6 +42,7 @@ struct Options {
     /// default made it fail there. The rest of the sandbox (credentials, writes outside
     /// the folder, local sockets) stays closed either way.
     var network = true
+    var gui = false
     /// Low, not off. Without reasoning the model took 18 to 32 requests for an edit in a
     /// project whose tests could not run, trying one check after another; with `low` it
     /// took 9 to 12 and half the time, and a task whose tests do run went from 8 requests
@@ -85,6 +88,7 @@ func parse(_ arguments: [String]) -> Options {
             options.auto = mode
         case "--network": options.network = true
         case "--no-network": options.network = false
+        case "--gui": options.gui = true
         case "--think":
             // The level is optional, so only a word that is one is taken as it; `off` is
             // what /think calls no reasoning, and it used to be left over as a stray argument.
@@ -379,8 +383,10 @@ func run() async -> Int32 {
     await connect(client)
 
     let screen = Screen(answerOnStdout: options.printMode, timing: options.timing)
+    var sandbox = Sandbox(workspace: workspace, network: options.network)
+    sandbox.gui = options.gui
     let tools = AgentTools(
-        workspace: workspace, sandbox: Sandbox(workspace: workspace, network: options.network),
+        workspace: workspace, sandbox: sandbox,
         auto: options.auto, approver: TerminalApprover(canAsk: !options.printMode && Terminal.interactive))
     let interrupts = Interrupts()
     interrupts.tools = tools

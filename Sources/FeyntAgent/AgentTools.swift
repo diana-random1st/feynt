@@ -63,6 +63,7 @@ public final class AgentTools: @unchecked Sendable {
             lock.withLock {
                 var next = Sandbox(workspace: workspace, network: newValue)
                 next.timeout = currentSandbox.timeout
+                next.gui = currentSandbox.gui
                 currentSandbox = next
             }
         }

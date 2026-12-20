@@ -17,6 +17,11 @@ public struct Sandbox: Sendable {
     public let workspace: Workspace
     public let network: Bool
     public var timeout: TimeInterval = 120
+    /// Runs commands without the sandbox, so `open -a` and `osascript` can drive the user's
+    /// apps. Not a looser profile: System Events refuses UI scripting to any sandboxed
+    /// sender (-10004), even under `(allow default)` alone, and an Apple event to Terminal
+    /// would leave any profile anyway. Off unless the user asks for it.
+    public var gui = false
 
     static let executable = "/usr/bin/sandbox-exec"
     /// What is kept of a command's output: this much of its start and of its end.
@@ -158,11 +163,12 @@ public struct Sandbox: Sendable {
         let flags = POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
         posix_spawnattr_setflags(&attributes, Int16(flags))
 
-        let arguments = [Self.executable, "-p", profile, "/bin/zsh", "-c", command]
+        let shell = ["/bin/zsh", "-c", command]
+        let arguments = gui ? shell : [Self.executable, "-p", profile] + shell
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
         defer { for pointer in argv { free(pointer) } }
         var pid: pid_t = 0
-        let spawned = posix_spawn(&pid, Self.executable, &actions, &attributes, &argv, environ)
+        let spawned = posix_spawn(&pid, arguments[0], &actions, &attributes, &argv, environ)
         close(writeEnd)
         guard spawned == 0 else { throw Unavailable(reason: String(cString: strerror(spawned))) }
         onStart?(Running(pid: pid))
