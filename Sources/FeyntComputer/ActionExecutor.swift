@@ -69,6 +69,8 @@ final class ActionExecutor: ActionExecuting {
     private var batchDrop = BatchDrop()
     /// The app this batch's last `open` brought forward, for the agent loop's done check.
     private(set) var openedAppPID: Int32?
+    /// Apps a click or key of this batch brought to the front; keys may follow into them.
+    private var batchFrontApps: Set<Int32> = []
     /// Set when an `open` returned before its app came to the front: keys wait for that app (see
     /// `ensureKeyboardTarget`). It ends when the app is in front, at the next observation, when the
     /// agent loop reads the feedback (`takeFeedback`, the end of a batch or instant run), on
@@ -156,6 +158,7 @@ final class ActionExecutor: ActionExecuting {
         approvedPasswordFields.removeAll()
         lastExactApproval = nil
         openedAppPID = nil
+        batchFrontApps.removeAll()
         resumePauseWaiters() // a paused (now stale) worker wakes up and exits
         resumeDrainWaiters()
     }
@@ -166,6 +169,7 @@ final class ActionExecutor: ActionExecuting {
         feedback.removeAll()
         keyboardHold = nil // the batch is over; the next one starts from a fresh look
         openedAppPID = nil
+        batchFrontApps.removeAll()
         // A `confirm` covers the next action of its own batch only. One whose action never ran (the line
         // after it was refused before reaching the queue) must not carry into the next turn.
         confirmApprovedAt = nil
@@ -266,6 +270,14 @@ final class ActionExecutor: ActionExecuting {
         do {
             try await execute(action, generation: gen)
             outcome = "done"
+            switch action {
+            case .click, .drag, .key:
+                // The model's own click or shortcut may bring another app forward (⌘Tab, a window behind).
+                if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+                    batchFrontApps.insert(front)
+                }
+            default: break
+            }
         } catch ExecutorError.failed(let message) {
             outcome = "failed"
             if gen == generation {
@@ -594,7 +606,10 @@ final class ActionExecutor: ActionExecuting {
             Self.logger.info("Keys refused: \(front?.bundleIdentifier ?? "?", privacy: .public) is in front, observed \(observedBundle ?? "?", privacy: .public)")
             throw ExecutorError.failed(KeyboardTarget.systemPromptMessage(front: front?.localizedName))
         }
-        guard var hold = activeKeyboardHold() else { return }
+        guard var hold = activeKeyboardHold() else {
+            try await ensureExpectedApp()
+            return
+        }
         let ownPID = ProcessInfo.processInfo.processIdentifier
         // After one refusal in this batch, later keys are refused at once instead of waiting again.
         let deadline = ContinuousClock.now + (hold.refused ? .zero : Self.keyboardTargetTimeout)
@@ -613,6 +628,29 @@ final class ActionExecutor: ActionExecuting {
                 let expectedBundle = NSRunningApplication(processIdentifier: hold.pid)?.bundleIdentifier
                 Self.logger.info("Keys refused: \(front?.bundleIdentifier ?? "?", privacy: .public) is in front, not \(expectedBundle ?? "?", privacy: .public)")
                 throw ExecutorError.failed(KeyboardTarget.refusalMessage(front: front?.localizedName, expected: hold.name))
+            }
+        }
+    }
+
+    /// Refuses keys when the front app is not one the model knows is there (`KeyboardTarget.expectedAppVerdict`).
+    /// Waits up to 500 ms while Freefall's own panel is giving the focus back.
+    private func ensureExpectedApp() async throws {
+        guard let observation = resolver.lastObservation else { return }
+        var allowed = batchFrontApps
+        allowed.insert(observation.pid)
+        if let openedAppPID { allowed.insert(openedAppPID) }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let deadline = ContinuousClock.now + Self.keyboardTargetTimeout
+        while true {
+            let front = NSWorkspace.shared.frontmostApplication
+            switch KeyboardTarget.expectedAppVerdict(front: front?.processIdentifier, ownPID: ownPID, allowed: allowed,
+                                                     deadlinePassed: ContinuousClock.now >= deadline) {
+            case .proceed: return
+            case .wait: try await Task.sleep(for: Self.keyboardTargetPoll)
+            case .refuse:
+                Self.logger.info("Keys refused: \(front?.bundleIdentifier ?? "?", privacy: .public) is in front, observed \(observation.bundleID ?? "?", privacy: .public)")
+                throw ExecutorError.failed(
+                    KeyboardTarget.refusalMessage(front: front?.localizedName, expected: observation.appName))
             }
         }
     }

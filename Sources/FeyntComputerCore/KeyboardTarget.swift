@@ -69,6 +69,17 @@ public enum KeyboardTarget {
         return deadlinePassed ? .refuse : .wait
     }
 
+    /// Whether keys may go to the front app when no `open` is pending. It must be an app the model
+    /// knows is in front (`allowed`: the one it last saw, one this batch opened, or one a click or
+    /// key of this batch brought forward). Any other app came forward without the model: the user
+    /// switched to it, and keys would land in their chat (`37*59` typed into a Telegram draft).
+    /// Freefall's own panel or an unreadable front app is "not yet", as with a hold.
+    public static func expectedAppVerdict(front: Int32?, ownPID: Int32, allowed: Set<Int32>,
+                                          deadlinePassed: Bool) -> Verdict {
+        guard let front, front != ownPID else { return deadlinePassed ? .refuse : .wait }
+        return allowed.contains(front) ? .proceed : .refuse
+    }
+
     /// Feedback for a refused keyboard action, so the model looks before trying again.
     public static func refusalMessage(front: String?, expected: String) -> String {
         "keys not sent: \(front ?? "another app") is in front, not \(expected); look again"

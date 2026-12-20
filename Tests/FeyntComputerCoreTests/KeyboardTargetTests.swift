@@ -100,4 +100,21 @@ final class KeyboardTargetTests: XCTestCase {
         XCTAssertTrue(KeyboardTarget.systemPromptMessage(front: "CoreServicesUIAgent").hasSuffix("look again"))
         XCTAssertTrue(KeyboardTarget.systemPromptMessage(front: nil).hasPrefix("keys not sent"))
     }
+
+    // MARK: - expectedAppVerdict
+
+    func testTheAppTheModelSawTakesKeys() {
+        XCTAssertEqual(KeyboardTarget.expectedAppVerdict(front: 7, ownPID: own, allowed: [7], deadlinePassed: false), .proceed)
+    }
+
+    /// The user switched to another app while the model was thinking: keys go nowhere.
+    func testAnAppTheModelDidNotSeeIsRefusedAtOnce() {
+        XCTAssertEqual(KeyboardTarget.expectedAppVerdict(front: 9, ownPID: own, allowed: [7], deadlinePassed: false), .refuse)
+    }
+
+    func testOwnPanelOrUnreadableFrontWaitsThenRefuses() {
+        XCTAssertEqual(KeyboardTarget.expectedAppVerdict(front: own, ownPID: own, allowed: [own], deadlinePassed: false), .wait)
+        XCTAssertEqual(KeyboardTarget.expectedAppVerdict(front: nil, ownPID: own, allowed: [7], deadlinePassed: false), .wait)
+        XCTAssertEqual(KeyboardTarget.expectedAppVerdict(front: nil, ownPID: own, allowed: [7], deadlinePassed: true), .refuse)
+    }
 }
