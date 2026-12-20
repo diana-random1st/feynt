@@ -168,6 +168,7 @@ final class InputController {
             return
         }
         var previousWasKey = false
+        if oneCharacterPerEvent { layout.refreshIfNeeded() }
         let chunkLength = oneCharacterPerEvent ? 1 : Self.unicodeChunkLength
         for (index, segment) in Self.segments(for: text, chunkLength: chunkLength).enumerated() {
             let isKey: Bool
@@ -178,7 +179,11 @@ final class InputController {
             }
             switch segment {
             case .unicode(let units):
-                postUnicode(units)
+                // One character: carry its key code too, as a real press does. Calculator's scientific
+                // mode reads the code, and code 0 is the A key (`48*76` became `4×tan(9)`).
+                let key = oneCharacterPerEvent
+                    ? layout.keyCode(for: KeyCombo(key: String(decoding: units, as: UTF16.self))) : nil
+                postUnicode(units, code: key?.code ?? 0, shift: key?.addShift ?? false)
             case .key(let name):
                 pressOnce(KeyCombo(key: name)) // named keys never use the layout map
             }
@@ -296,11 +301,11 @@ final class InputController {
         post(event)
     }
 
-    private func postUnicode(_ units: [UniChar]) {
+    private func postUnicode(_ units: [UniChar], code: CGKeyCode = 0, shift: Bool = false) {
         for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
-            // Explicit empty flags: a physically held modifier must not turn text into shortcuts.
-            event.flags = []
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { continue }
+            // Explicit flags: a physically held modifier must not turn text into shortcuts.
+            event.flags = shift ? .maskShift : []
             units.withUnsafeBufferPointer { buffer in
                 event.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
             }
