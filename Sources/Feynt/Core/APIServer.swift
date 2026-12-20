@@ -209,11 +209,18 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
 
     private func modelsPayload() -> [String: Any] {
         let created = Int(Date().timeIntervalSince1970)
-        let ids = ["local"] + ModelCatalog.all.filter(engine.isInstalled).map(\.repo)
+        let current = engine.activeModel ?? settings.selectedModel
+        let models = [("local", current)] + ModelCatalog.all.filter(engine.isInstalled).map { ($0.repo, $0) }
+        // The context window and whether images are read, so `feynt` knows when to compact
+        // a conversation and whether read_file may hand the model a picture.
         return [
             "object": "list",
-            "data": ids.map {
-                ["id": $0, "object": "model", "created": created, "owned_by": "feynt"]
+            "data": models.map { id, spec in
+                [
+                    "id": id, "object": "model", "created": created, "owned_by": "feynt",
+                    "context_length": spec.contextLimit ?? Self.contextLength(of: spec) as Any,
+                    "vision": Self.hasVision(spec),
+                ] as [String: Any]
             },
         ]
     }

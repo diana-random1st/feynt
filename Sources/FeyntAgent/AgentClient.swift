@@ -56,6 +56,27 @@ public struct AgentClient: Sendable {
         return (response as? HTTPURLResponse)?.statusCode == 200
     }
 
+    public struct ModelInfo: Sendable, Equatable {
+        public var contextLength: Int?
+        public var vision = false
+    }
+
+    /// The context window and image support of `model`, or of the model the app serves
+    /// when nil. Nil when the app is older and does not say.
+    public func modelInfo(_ model: String?) async -> ModelInfo? {
+        var request = URLRequest(url: base.appendingPathComponent("v1/models"))
+        request.timeoutInterval = 5
+        guard let (data, _) = try? await session.data(for: request),
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let entries = root["data"] as? [[String: Any]]
+        else { return nil }
+        let wanted = model ?? "local"
+        guard let entry = entries.first(where: { $0["id"] as? String == wanted }) ?? entries.first,
+            entry["context_length"] != nil || entry["vision"] != nil
+        else { return nil }
+        return ModelInfo(contextLength: entry["context_length"] as? Int, vision: entry["vision"] as? Bool ?? false)
+    }
+
     /// Has the app load the model and prefill `messages` and `tools` - the session's system
     /// prompt and tool definitions - without waiting for it, so both are done while the user
     /// types: on Qwen4 the prompt and six tools are 1,090 tokens, 1.4 s of the first request.

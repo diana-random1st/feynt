@@ -133,10 +133,20 @@ public struct Sandbox: Sendable {
     /// or draw prompts on, and when it ends - or passes its time - its whole process group
     /// is killed, so a job left in the background does not outlive it. A process that
     /// starts a session of its own leaves the group and survives, still in the sandbox.
-    public func run(_ command: String, onStart: (@Sendable (Running) -> Void)? = nil) throws -> Outcome {
+    ///
+    /// `input`, when given, is the command's standard input; otherwise it reads /dev/null.
+    public func run(_ command: String, input: Data? = nil, onStart: (@Sendable (Running) -> Void)? = nil) throws -> Outcome {
         guard FileManager.default.isExecutableFile(atPath: Self.executable) else {
             throw Unavailable(reason: "\(Self.executable) is missing")
         }
+        // A file, not a pipe: a pipe needs a writer running beside the read loop below.
+        var inputPath = "/dev/null"
+        if let input {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("feynt-input-\(UUID().uuidString)")
+            try input.write(to: file, options: .atomic)
+            inputPath = file.path
+        }
+        defer { if input != nil { try? FileManager.default.removeItem(atPath: inputPath) } }
         var descriptors: [Int32] = [0, 0]
         guard pipe(&descriptors) == 0 else { throw Unavailable(reason: "no pipe: \(String(cString: strerror(errno)))") }
         let (readEnd, writeEnd) = (descriptors[0], descriptors[1])
@@ -145,7 +155,7 @@ public struct Sandbox: Sendable {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 0, inputPath, O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, writeEnd, 1)
         posix_spawn_file_actions_adddup2(&actions, writeEnd, 2)
         posix_spawn_file_actions_addchdir_np(&actions, workspace.root.path)

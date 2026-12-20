@@ -388,6 +388,35 @@ none works, is told to finish after four commands and stopped after eight. A tur
 that way, or at `--max-turns`, gets one more request that asks for an answer with what
 the model already knows; a tool call made in it is not run.
 
+Beyond the six tools it has its own files, under its own names: AGENTS.md, CLAUDE.md and
+`~/.claude/skills` are written for large cloud models, and a model this size does worse
+with them than without.
+
+- **Instructions.** `~/.feynt/FEYNT.md`, then every `FEYNT.md` from the repository root
+  down to the folder, go into the system prompt; the nearest comes last.
+- **Skills.** `~/.feynt/skills/<name>/SKILL.md` and `.feynt/skills/<name>/SKILL.md`, with
+  `name` and `description` in the front matter. The prompt lists them; the `skill` tool
+  loads one when a task needs it. A project skill replaces a user skill of the same name.
+- **MCP.** The servers in Feynt's settings (`mcp.json`) start with the session and their
+  tools are offered as `server__tool`; a call to a server not marked as trusted is
+  approved like a command. `--mcp-config <file>` uses another file, `--no-mcp` none.
+- **Web.** `web_fetch` reads a public page, never an address on this machine or its
+  network, and follows `/network` like shell commands. `web_search` is offered when
+  `BRAVE_SEARCH_API_KEY` or `FEYNT_SEARXNG_URL` (a SearXNG instance) is set.
+- **Images.** `read_file` on a PNG, JPEG, GIF or WebP hands the picture to a model that
+  reads images.
+- **Hooks.** `~/.feynt/hooks.json` and `.feynt/hooks.json` run commands at
+  `SessionStart`, and before (`PreToolUse`) and after (`PostToolUse`) the tool calls
+  their `matcher` names. A hook reads the event as JSON on stdin and runs in the sandbox;
+  exit 2 before a call stops it and tells the model why. A project's hooks run only after
+  you approve that file as it is, once.
+- **Long sessions.** At three quarters of the model's context window the older part of the
+  conversation is replaced by a summary the model writes; `/compact` does it at once and
+  `--context <tokens>` sets another window.
+- **Sessions.** Each session is saved in `~/.feynt/sessions` after every task.
+  `feynt --resume` continues this folder's last one, `--resume <id>` a named one, and
+  `/sessions` lists them.
+
 ## Diagnosing a download
 
 ```sh

@@ -6,6 +6,8 @@ import Foundation
 /// What a call that changes something is: the user approves each kind separately.
 public enum ApprovalKind: String, Sendable {
     case edit, command
+    /// A call to an MCP server the user has not marked as trusted, or another added tool.
+    case tool
 }
 
 public enum ApprovalAnswer: Sendable {
@@ -29,6 +31,15 @@ public struct ToolOutcome: Sendable, Equatable {
     public let isError: Bool
     /// One line for the terminal: what happened, not the content.
     public let note: String
+    /// Pictures for the model, as `data:` URLs: `read_file` on an image.
+    public var images: [String] = []
+
+    public init(text: String, isError: Bool, note: String, images: [String] = []) {
+        self.text = text
+        self.isError = isError
+        self.note = note
+        self.images = images
+    }
 }
 
 /// The agent's tools. They run in this process, in the folder the agent started in: reads
@@ -37,9 +48,13 @@ public final class AgentTools: @unchecked Sendable {
     public let workspace: Workspace
     /// Replaced when the user opens or closes the network mid-session.
     private var currentSandbox: Sandbox
-    var sandbox: Sandbox { lock.withLock { currentSandbox } }
+    public var sandbox: Sandbox { lock.withLock { currentSandbox } }
     let auto: AutoMode
     let approver: any AgentApprover
+    /// Tools beyond the built-in six, in the order they are offered.
+    public let extras: [any AgentExtraTool]
+    /// The model reads images, so `read_file` on a picture hands it over.
+    public var vision = false
 
     private let lock = NSLock()
     private var always: Set<ApprovalKind> = []
@@ -49,11 +64,26 @@ public final class AgentTools: @unchecked Sendable {
     static let maximumMatches = 100
     static let maximumFiles = 300
 
-    public init(workspace: Workspace, sandbox: Sandbox, auto: AutoMode, approver: any AgentApprover) {
+    public init(
+        workspace: Workspace, sandbox: Sandbox, auto: AutoMode, approver: any AgentApprover,
+        extras: [any AgentExtraTool] = []
+    ) {
         self.workspace = workspace
         currentSandbox = sandbox
         self.auto = auto
         self.approver = approver
+        // A name the built-in tools already have would never be reached.
+        let builtIn = Set(Self.definitions.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+        var seen = builtIn
+        self.extras = extras.filter { seen.insert($0.name).inserted }
+    }
+
+    /// Every tool the model is offered: the built-in ones, then the extras.
+    public var toolDefinitions: [[String: Any]] { Self.definitions + extras.map(\.definition) }
+
+    /// The tool names, for the system prompt.
+    public var toolNames: [String] {
+        toolDefinitions.compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
     }
 
     /// Whether shell commands reach the network. From the next command on.
@@ -95,7 +125,9 @@ public final class AgentTools: @unchecked Sendable {
 
     public static let definitions: [[String: Any]] = [
         function(
-            "read_file", "Read a text file. Lines come numbered. Long files: pass offset and limit.",
+            "read_file",
+            "Read a text file; lines come numbered. Long files: pass offset and limit. An image file is shown "
+                + "to you when you can see images.",
             ["path": string("File path, relative to the working folder"),
              "offset": integer("First line to read, from 1"), "limit": integer("How many lines, default 400")],
             required: ["path"]),
@@ -172,7 +204,14 @@ public final class AgentTools: @unchecked Sendable {
             case "edit_file": return try await editFile(arguments)
             case "write_file": return try await writeFile(arguments)
             case "bash": return try await bash(arguments)
-            default: throw Failure(message: "there is no tool named \(name)")
+            default:
+                guard let extra = extras.first(where: { $0.name == name }) else {
+                    throw Failure(message: "there is no tool named \(name)")
+                }
+                if let summary = extra.approval(arguments), let refused = await refusal(.tool, summary) {
+                    return ToolOutcome(text: refused, isError: true, note: "refused")
+                }
+                return try await extra.run(arguments)
             }
         } catch {
             let message = Self.clipped(error.localizedDescription)
@@ -197,15 +236,31 @@ public final class AgentTools: @unchecked Sendable {
             lock.withLock { _ = always.insert(kind) }
             return nil
         case .no:
-            return "The user refused this \(kind == .edit ? "change" : "command"). Do not retry it; ask what to do instead."
+            let what = kind == .edit ? "change" : kind == .command ? "command" : "call"
+            return "The user refused this \(what). Do not retry it; ask what to do instead."
         case nil:
             return "Not approved: there is no terminal to ask the user, and feynt was not started with --auto."
         }
     }
 
+    static let imageTypes = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"]
+    static let largestImage = 8_000_000
+
     private func readFile(_ arguments: [String: Any]) throws -> ToolOutcome {
         let path = try text(arguments, "path")
         let url = try workspace.resolve(path)
+        if let type = Self.imageTypes[url.pathExtension.lowercased()] {
+            let name = workspace.display(url)
+            guard vision else {
+                throw Failure(message: "\(name) is an image, and the model Feynt has loaded does not read images")
+            }
+            guard Self.size(of: url) <= Self.largestImage, let data = FileManager.default.contents(atPath: url.path) else {
+                throw Failure(message: "\(name) cannot be read or is larger than \(Self.largestImage / 1_000_000) MB")
+            }
+            return ToolOutcome(
+                text: "\(name) is an image; it follows.", isError: false, note: "image, \(data.count / 1024) KB",
+                images: ["data:\(type);base64," + data.base64EncodedString()])
+        }
         let content = try self.content(of: url)
         var lines = content.split(separator: "\n", omittingEmptySubsequences: false)
         // The newline that ends the file does not start another line.

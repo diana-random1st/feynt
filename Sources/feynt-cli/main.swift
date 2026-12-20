@@ -13,6 +13,7 @@ let usage = """
     Usage:
       feynt                 start a session in the current folder
       feynt -p "<task>"     run one task and print the answer (the task may come on stdin)
+      feynt --resume [id]   continue this folder's last session, or the one named
 
     Options:
       --auto edits|all      do not ask before edits, or before edits and commands
@@ -24,14 +25,26 @@ let usage = """
       --model <id>          a model other than the one selected in Feynt
       --port <n>            the app's port (default: its setting, else 19234)
       --max-turns <n>       requests per task before giving up (default 40)
+      --context <tokens>    summarise the conversation at 3/4 of this many tokens
+                            (default: the model's context window)
+      --no-mcp              do not start the MCP servers of Feynt's mcp.json
+      --mcp-config <file>   start the servers of this file instead of Feynt's mcp.json
       --timing              print what each request and tool call took
       --version, --help
 
     Edits and shell commands ask first: y runs it, n refuses, a approves that kind for the
     session. Commands run in a sandbox that can write only inside this folder.
-    In a session: /clear forgets the conversation, /think off|low|high|xhigh sets how hard
-    the model reasons, /network on|off opens or closes the internet for shell commands,
+    In a session: /clear forgets the conversation, /compact summarises it, /think
+    off|low|high|xhigh sets how hard the model reasons, /network on|off opens or closes
+    the internet for shell commands and the web tools, /sessions lists saved sessions,
     /exit or Ctrl-D leaves. The arrow keys edit the line and recall earlier ones.
+
+    Feynt's own files: FEYNT.md in ~/.feynt and in the project (from the repository root
+    down to this folder) is read into the instructions; skills are ~/.feynt/skills/<name>/
+    SKILL.md and .feynt/skills/<name>/SKILL.md; hooks are ~/.feynt/hooks.json and
+    .feynt/hooks.json (a project's hooks run once you approve them). The MCP servers are
+    the ones in Feynt's settings; sessions are kept in ~/.feynt/sessions. web_search is
+    offered when BRAVE_SEARCH_API_KEY or FEYNT_SEARXNG_URL (a SearXNG instance) is set.
     """
 
 struct Options {
@@ -52,6 +65,11 @@ struct Options {
     var port: Int?
     var maxTurns = 40
     var timing = false
+    /// nil: a new session; "": the folder's latest; otherwise a session id.
+    var resume: String?
+    var context: Int?
+    var mcp = true
+    var mcpConfig: String?
 }
 
 func fail(_ message: String) -> Never {
@@ -107,6 +125,17 @@ func parse(_ arguments: [String]) -> Options {
         case "--port":
             guard let port = Int(value(argument)), (1 ... 65535).contains(port) else { fail("--port takes a port number") }
             options.port = port
+        case "--resume":
+            if index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") {
+                options.resume = value(argument)
+            } else {
+                options.resume = ""
+            }
+        case "--context":
+            guard let tokens = Int(value(argument)), tokens >= 4096 else { fail("--context takes a number of tokens, at least 4096") }
+            options.context = tokens
+        case "--no-mcp": options.mcp = false
+        case "--mcp-config": options.mcpConfig = value(argument)
         case "--max-turns":
             guard let turns = Int(value(argument)), turns > 0 else { fail("--max-turns takes a positive number") }
             options.maxTurns = turns
@@ -282,6 +311,13 @@ final class Screen: AgentOutput, @unchecked Sendable {
         }
     }
 
+    func compacted(_ note: String) {
+        lock.withLock {
+            breakLine()
+            Terminal.note("  (\(note))")
+        }
+    }
+
     func endTurn(seconds: Double) {
         lock.withLock {
             breakLine()
@@ -296,7 +332,7 @@ final class Screen: AgentOutput, @unchecked Sendable {
     /// The argument a person would look for: the path, the pattern, the command.
     static func argument(of call: AgentToolCall) -> String {
         let arguments = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any]
-        for key in ["command", "path", "pattern"] {
+        for key in ["command", "path", "pattern", "url", "query", "name"] {
             if let value = arguments?[key] as? String {
                 let line = value.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
                 return line.count > 160 ? line.prefix(160) + "..." : line
@@ -314,7 +350,8 @@ struct TerminalApprover: AgentApprover {
         guard canAsk else { return nil }
         Terminal.error(summary + "\n")
         while true {
-            Terminal.error(Terminal.bold(kind == .edit ? "Apply? " : "Run? ") + "[y]es / [n]o / [a]lways: ")
+            let question = kind == .edit ? "Apply? " : kind == .command ? "Run? " : "Call? "
+            Terminal.error(Terminal.bold(question) + "[y]es / [n]o / [a]lways: ")
             guard let line = readLine() else { return .no }
             switch line.trimmingCharacters(in: .whitespaces).lowercased() {
             case "y", "yes": return .yes
@@ -382,27 +419,77 @@ func run() async -> Int32 {
     let client = AgentClient(port: options.port ?? storedPort() ?? 19234)
     await connect(client)
 
+    let store = SessionStore(folder: workspace.root)
+    var saved: [[String: Any]] = []
+    var sessionID = SessionStore.newID()
+    if let resume = options.resume {
+        guard let id = resume.isEmpty ? store.latest() : resume else { fail("no saved session for this folder") }
+        do {
+            saved = try store.load(id: id)
+        } catch {
+            fail(error.localizedDescription)
+        }
+        sessionID = id
+    }
+
     let screen = Screen(answerOnStdout: options.printMode, timing: options.timing)
     var sandbox = Sandbox(workspace: workspace, network: options.network)
     sandbox.gui = options.gui
-    let tools = AgentTools(
-        workspace: workspace, sandbox: sandbox,
-        auto: options.auto, approver: TerminalApprover(canAsk: !options.printMode && Terminal.interactive))
+    let approver = TerminalApprover(canAsk: !options.printMode && Terminal.interactive)
+
+    // The MCP servers start while the rest is set up; a stdio server is a process to launch.
+    let connections = MCPConnections()
+    let connecting = options.mcp ? Task {
+        await connections.connect(configURL: options.mcpConfig.map { URL(fileURLWithPath: $0) }, version: version())
+    } : nil
+    let info = await client.modelInfo(options.model)
+    let hooks = await sessionHooks(workspace: workspace, auto: options.auto, approver: approver)
+
+    let skills = SkillCatalog.load(folder: workspace.root)
+    let reports = await connecting?.value ?? []
+    for report in reports { Terminal.note("mcp \(report.server): \(report.line)") }
+    let network = NetworkSwitch()
+    var extras: [any AgentExtraTool] = [WebFetchTool(networkOpen: { network.open })]
+    if let search = WebSearchTool.configured(networkOpen: { network.open }) { extras.append(search) }
+    if !skills.isEmpty { extras.append(SkillTool(skills: skills)) }
+    extras += connections.tools
+    let tools = AgentTools(workspace: workspace, sandbox: sandbox, auto: options.auto, approver: approver, extras: extras)
+    tools.vision = info?.vision ?? false
+    network.tools = tools
     let interrupts = Interrupts()
     interrupts.tools = tools
     let model = options.model
     let think = Reasoning(options.think)
     let replyTokens = 8192
-    let session = AgentSession(tools: tools, maxTurns: options.maxTurns, output: screen) { messages, definitions in
+
+    let runner = HookRunner(hooks: hooks) { tools.sandbox }
+    let started = await runner.run(.sessionStart, payload: ["folder": workspace.root.path])
+    let context = SessionContext(
+        instructions: ProjectInstructions.load(folder: workspace.root), skills: skills, hookOutput: started.output)
+    let session = AgentSession(
+        tools: tools, maxTurns: options.maxTurns, output: screen, context: context, hooks: runner
+    ) { messages, definitions in
         client.complete(
             messages: messages, tools: definitions, model: model, reasoning: think.level, maxTokens: replyTokens)
+    }
+    session.contextWindow = options.context ?? info?.contextLength
+    if !saved.isEmpty {
+        session.restore(saved)
+        Terminal.note("resumed session \(sessionID) (\(saved.count) messages)")
+    }
+    func save() {
+        do {
+            try store.save(id: sessionID, messages: session.messages)
+        } catch {
+            Terminal.note("the session could not be saved: \(error.localizedDescription)")
+        }
     }
 
     // The model loads and the system prompt is prefilled while the first prompt is typed;
     // a task given up front does both itself.
     if !options.printMode {
         client.warm(
-            messages: session.messages, tools: AgentTools.definitions, model: options.model, maxTokens: replyTokens)
+            messages: session.messages, tools: tools.toolDefinitions, model: options.model, maxTokens: replyTokens)
     }
 
     /// One task; the exit code it stands for.
@@ -446,14 +533,17 @@ func run() async -> Int32 {
         interrupts.running(task)
         await task.value
         interrupts.running(nil)
+        save()
         screen.endTurn(seconds: Date().timeIntervalSince(started))
         return result.code
     }
 
+    defer { connections.shutdown() }
     if let task = options.task { return await turn(task) }
 
     Terminal.note(
-        "feynt \(version()) in \(workspace.root.path)  (/clear, /think, /network, /exit, Ctrl-C stops a reply)")
+        "feynt \(version()) in \(workspace.root.path)  (/clear, /compact, /think, /network, /sessions, /exit, "
+            + "Ctrl-C stops a reply)")
     let prompt = Prompt()
     while true {
         guard let line = prompt.read() else {
@@ -466,7 +556,22 @@ func run() async -> Int32 {
         case "/exit", "/quit": return 0
         case "/clear":
             session.clear()
+            sessionID = SessionStore.newID()
             Terminal.note("conversation cleared")
+        case "/compact":
+            do {
+                try await session.compact()
+                save()
+            } catch {
+                Terminal.note("could not summarise: \(error.localizedDescription)")
+            }
+        case "/sessions":
+            let list = store.list().prefix(10)
+            Terminal.note(
+                list.isEmpty
+                    ? "no saved sessions for this folder"
+                    : list.map { "\($0.id)\($0.id == sessionID ? "  (this one)" : "")" }.joined(separator: "\n")
+                        + "\ncontinue one with feynt --resume <id>")
         case "/network":
             Terminal.note("network: \(tools.network ? "on" : "off")  (/network on|off)")
         case "/network on", "/network off":
@@ -474,7 +579,7 @@ func run() async -> Int32 {
             tools.network = text.hasSuffix("on")
             Terminal.note(
                 tools.network
-                    ? "network: on - shell commands reach the internet until /network off"
+                    ? "network: on - shell commands and the web tools reach the internet until /network off"
                     : "network: off")
         case "/think":
             Terminal.note("reasoning: \(think.level ?? "off")  (/think off|low|high|xhigh)")
@@ -495,6 +600,46 @@ func run() async -> Int32 {
             _ = await turn(text)
         }
     }
+}
+
+/// The web tools follow /network like shell commands do.
+final class NetworkSwitch: @unchecked Sendable {
+    weak var tools: AgentTools?
+    var open: Bool { tools?.network ?? false }
+}
+
+/// The user's hooks, and the project's once the user has approved that file as it is now.
+func sessionHooks(workspace: Workspace, auto: AutoMode, approver: TerminalApprover) async -> Hooks {
+    let userFile = FeyntHome.user.appendingPathComponent("hooks.json")
+    let projectFile = FeyntHome.project(workspace.root).appendingPathComponent("hooks.json")
+    let loaded: (user: Hooks, project: Hooks)
+    do {
+        loaded = try Hooks.load(user: userFile, project: projectFile)
+    } catch {
+        Terminal.note("hooks not loaded: \(error.localizedDescription)")
+        return Hooks()
+    }
+    var hooks = loaded.user
+    guard !loaded.project.isEmpty else { return hooks }
+    let trust = HookTrust()
+    if auto == .all || trust.isTrusted(projectFile) {
+        hooks.merge(loaded.project)
+        return hooks
+    }
+    let commands = Hooks.Event.allCases.flatMap { event in
+        loaded.project.matching(event).map { "  \(event.rawValue): \(AgentText.visible($0.command))" }
+    }
+    let summary = "This project has hooks in \(projectFile.path):\n" + commands.joined(separator: "\n")
+    switch await approver.ask(.command, summary) {
+    case .yes, .always:
+        try? trust.trust(projectFile)
+        hooks.merge(loaded.project)
+    case .no:
+        Terminal.note("the project's hooks will not run")
+    case nil:
+        Terminal.note("the project's hooks did not run: approve them once in an interactive session")
+    }
+    return hooks
 }
 
 /// The session's input line. On a terminal it is read through libedit, so the arrow keys

@@ -237,24 +237,11 @@ final class MCPServers: ObservableObject {
         let log: @Sendable (String) -> Void = { sink("mcp \(name): " + redact($0)) }
         var client: MCPClient?
         do {
-            let transport: any MCPTransport
-            switch config.transport {
-            case .stdio(let command, let arguments, let environment):
-                log("starting \(command)")
-                transport = try MCPStdioTransport(
-                    command: command, arguments: arguments, environment: environment, log: log)
-            case .http(let url, let headers):
-                log("connecting to \(url.host ?? "")\(url.path)")
-                let auth = MCPTokenProvider(
-                    server: MCPAuth.account(url), store: credentials,
-                    onLost: { [weak self] in
-                        Task { @MainActor in self?.signInLost(name, generation: generation) }
-                    })
-                transport = MCPHTTPTransport(url: url, headers: headers, auth: auth)
-            case nil:
-                throw MCPError.invalid(config.problem ?? "invalid entry")
-            }
-            let started = MCPClient(name: name, transport: transport, redact: redact, log: log)
+            let started = try MCPClient.make(
+                config, credentials: credentials, log: log,
+                onSignInLost: { [weak self] in
+                    Task { @MainActor in self?.signInLost(name, generation: generation) }
+                })
             client = started
             starting[name] = started
             let version =

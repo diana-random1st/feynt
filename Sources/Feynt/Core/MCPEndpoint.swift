@@ -450,13 +450,13 @@ extension APIServer {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
-    private static func contextLength(of spec: ModelSpec) -> Int? {
+    static func contextLength(of spec: ModelSpec) -> Int? {
         guard let config = checkpointConfig(spec) else { return nil }
         let text = config["text_config"] as? [String: Any] ?? config
         return text["max_position_embeddings"] as? Int
     }
 
-    private static func hasVision(_ spec: ModelSpec) -> Bool {
+    static func hasVision(_ spec: ModelSpec) -> Bool {
         checkpointConfig(spec)?["vision_config"] != nil
     }
 

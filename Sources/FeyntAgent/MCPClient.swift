@@ -537,3 +537,27 @@ package actor MCPClient {
         onClose?(reason)
     }
 }
+
+extension MCPClient {
+    /// The client for one mcp.json entry, not yet connected. The app and the `feynt`
+    /// command both start servers this way. `onSignInLost` runs when an HTTP server's
+    /// stored sign-in stops working.
+    package static func make(
+        _ config: MCPServerConfig, credentials: any MCPCredentialStore,
+        log: @escaping @Sendable (String) -> Void, onSignInLost: @escaping @Sendable () -> Void
+    ) throws -> MCPClient {
+        let transport: any MCPTransport
+        switch config.transport {
+        case .stdio(let command, let arguments, let environment):
+            log("starting \(command)")
+            transport = try MCPStdioTransport(command: command, arguments: arguments, environment: environment, log: log)
+        case .http(let url, let headers):
+            log("connecting to \(url.host ?? "")\(url.path)")
+            let auth = MCPTokenProvider(server: MCPAuth.account(url), store: credentials, onLost: onSignInLost)
+            transport = MCPHTTPTransport(url: url, headers: headers, auth: auth)
+        case nil:
+            throw MCPError.invalid(config.problem ?? "invalid entry")
+        }
+        return MCPClient(name: config.name, transport: transport, redact: MCPRedactor(config.secrets), log: log)
+    }
+}
