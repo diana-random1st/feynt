@@ -33,8 +33,15 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(checkForUpdates, forKey: "checkForUpdates") }
     }
 
+    /// Off by default: with it on, agents that reach Feynt can drive the screen, with the
+    /// user confirming each risky step on screen.
+    @Published var computerUse: Bool {
+        didSet { defaults.set(computerUse, forKey: "computerUse") }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        computerUse = defaults.bool(forKey: "computerUse")
         port = (defaults.object(forKey: "port") as? Int) ?? 19234
         idleTimeout = (defaults.object(forKey: "idleTimeout") as? Int) ?? 300
         thinkingByDefault = defaults.bool(forKey: "thinkingByDefault")

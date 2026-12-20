@@ -260,6 +260,20 @@ extension APIServer {
             // Read-only, but not closed-world: with tools on, the model may fetch a public page.
             "annotations": ["readOnlyHint": true, "openWorldHint": true],
         ],
+        [
+            "name": "computer",
+            "title": "Use this Mac",
+            "description": "Do a task on this Mac's screen in plain words (\"open Calculator and compute "
+                + "48*76\"): Feynt reads the screen, clicks and types with its local model until the task "
+                + "is done, and returns what it found. The user confirms risky steps on screen. Works "
+                + "only when the user has turned on Computer use in Feynt's settings.",
+            "inputSchema": [
+                "type": "object",
+                "properties": ["task": ["type": "string", "description": "What to do, in plain words."]],
+                "required": ["task"],
+            ],
+            "annotations": ["readOnlyHint": false, "destructiveHint": true, "openWorldHint": true],
+        ],
     ]
 
     private var mcpServerInfo: [String: Any] {
@@ -271,6 +285,14 @@ extension APIServer {
     ) async -> [String: Any] {
         do {
             switch name {
+            case "computer":
+                guard let task = arguments["task"] as? String, !task.isEmpty else {
+                    return Self.toolError("`task` is required")
+                }
+                let outcome = try await runComputer(task)
+                return Self.toolResult(
+                    outcome.text, structured: ["ok": outcome.ok, "requests": outcome.requests, "seconds": outcome.seconds])
+
             case "list_models":
                 let models: [[String: Any]] = ModelCatalog.all.map { spec in
                     let loaded = engine.loadedModels.contains { $0.id == spec.id }

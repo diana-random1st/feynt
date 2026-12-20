@@ -172,6 +172,35 @@ struct EchoTool: AgentExtraTool {
         ])
     }
 
+    // MARK: - Computer use
+
+    @Test func theComputerToolAsksAndHandsTheTaskToTheApp() async throws {
+        let seen = LockedBox<String?>(nil)
+        let server = HTTPServer { request, responder in
+            if request.method == "GET" {
+                responder.sendJSON(status: 200, object: ["enabled": true, "busy": false])
+                return
+            }
+            let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+            seen.set(body?["task"] as? String)
+            responder.sendJSON(status: 200, object: ["ok": true, "text": "The result is 3648.", "requests": 4])
+        }
+        var port: UInt16 = 0
+        for candidate in UInt16(41_000) ..< 41_100 {
+            if (try? server.start(port: candidate)) != nil { port = candidate; break }
+        }
+        defer { server.stop() }
+        let client = AgentClient(port: Int(port))
+        #expect(await client.computerEnabled())
+        let tool = ComputerTool(client: client)
+        #expect(tool.approval(["task": "open Calculator"]) == "use the computer: open Calculator")
+        let (tools, approver) = tools(extras: [tool], answers: [.yes])
+        let outcome = await tools.run("computer", argumentsJSON: #"{"task":"compute 48*76 in Calculator"}"#)
+        #expect(outcome.text == "The result is 3648." && !outcome.isError && outcome.note == "done in 4 requests")
+        #expect(seen.get() == "compute 48*76 in Calculator")
+        #expect(approver.asked.map(\.0) == [.tool])
+    }
+
     // MARK: - Images
 
     @Test func anImageIsHandedToAModelThatSeesAndRefusedOtherwise() async throws {
@@ -313,4 +342,12 @@ final class CompactionOutput: AgentOutput, @unchecked Sendable {
     func requestFinished(_ usage: AgentUsage) {}
     func requestStopped(_ note: String) {}
     func compacted(_ note: String) { notes.append(note) }
+}
+
+final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    func get() -> Value { lock.withLock { value } }
+    func set(_ new: Value) { lock.withLock { value = new } }
 }

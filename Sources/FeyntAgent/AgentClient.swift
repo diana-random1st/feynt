@@ -56,6 +56,33 @@ public struct AgentClient: Sendable {
         return (response as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// Whether the user has turned on computer use in the app. False from an older app.
+    public func computerEnabled() async -> Bool {
+        var request = URLRequest(url: base.appendingPathComponent("computer"))
+        request.timeoutInterval = 5
+        guard let (data, response) = try? await session.data(for: request),
+            (response as? HTTPURLResponse)?.statusCode == 200,
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return root["enabled"] as? Bool ?? false
+    }
+
+    /// Hands a task to the app's computer use and waits for it to end.
+    public func runComputer(_ task: String) async throws -> (text: String, ok: Bool, requests: Int) {
+        var request = URLRequest(url: base.appendingPathComponent("computer"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["task": task])
+        request.timeoutInterval = 900
+        let (data, response) = try await session.data(for: request)
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            let message = (root["error"] as? [String: Any])?["message"] as? String ?? "the app refused the task"
+            throw Failure(message: message)
+        }
+        return (root["text"] as? String ?? "", root["ok"] as? Bool ?? false, root["requests"] as? Int ?? 0)
+    }
+
     public struct ModelInfo: Sendable, Equatable {
         public var contextLength: Int?
         public var vision = false

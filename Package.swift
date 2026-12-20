@@ -30,6 +30,8 @@ let package = Package(
                 "FeyntStream",
                 "FeyntInference",
                 "FeyntAgent",
+                "FeyntComputer",
+                "FeyntComputerCore",
                 .product(name: "DFlashKit", package: "dflash-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
@@ -59,6 +61,9 @@ let package = Package(
         // Computer use core, derived from Freefall (MIT, see Sources/FeyntComputerCore/NOTICE).
         // Pure logic: action language, model sessions, agent loop, risk gate. No AppKit.
         .target(name: "FeyntComputerCore", exclude: ["NOTICE"]),
+        // Its macOS side: reading the screen through Accessibility and screenshots, acting
+        // with synthetic input, the overlay and the confirmation panel.
+        .target(name: "FeyntComputer", dependencies: ["FeyntComputerCore"]),
         // The system's libedit, for line editing and history at the `feynt` prompt.
         .systemLibrary(name: "CEdit", path: "Sources/CEdit"),
     ]

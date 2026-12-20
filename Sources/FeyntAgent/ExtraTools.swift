@@ -107,6 +107,37 @@ public struct SkillTool: AgentExtraTool {
     }
 }
 
+/// `computer`: a task on the user's screen, done by Feynt.app on the loaded model. The app
+/// holds the Accessibility grant and asks the user on screen before a risky step; here the
+/// task itself is approved like a command.
+public struct ComputerTool: AgentExtraTool {
+    let client: AgentClient
+    public init(client: AgentClient) { self.client = client }
+
+    public var name: String { "computer" }
+    public var definition: [String: Any] {
+        ToolDefinition.function(
+            name,
+            "Do a task in the Mac's apps, in plain words (\"open Calculator and compute 48*76\", \"type this "
+                + "sentence into a new TextEdit document\"). Feynt reads the screen, clicks and types until the task "
+                + "is done and says what it found. For apps, not for files or the shell.",
+            ["task": ToolDefinition.string("What to do, in plain words")], required: ["task"])
+    }
+
+    public func approval(_ arguments: [String: Any]) -> String? {
+        "use the computer: \(AgentText.visible(arguments["task"] as? String ?? ""))"
+    }
+
+    public func run(_ arguments: [String: Any]) async throws -> ToolOutcome {
+        let task = (arguments["task"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !task.isEmpty else { throw AgentTools.Failure(message: "the task is empty") }
+        let result = try await client.runComputer(task)
+        return ToolOutcome(
+            text: AgentTools.clipped(result.text), isError: !result.ok,
+            note: "\(result.ok ? "done" : "failed") in \(result.requests) requests")
+    }
+}
+
 /// One tool of a connected MCP server, named `<server>__<tool>` for the model.
 public struct MCPExtraTool: AgentExtraTool {
     public let name: String

@@ -50,6 +50,14 @@ struct SettingsView: View {
                     value: $settings.maxTokens, in: 256 ... 32768, step: 256)
             }
 
+            Section("Computer use") {
+                Toggle("Let agents use this Mac", isOn: $settings.computerUse)
+                Text("The feynt command and agents connected over MCP get a computer tool: Feynt reads "
+                    + "the screen and clicks and types on the loaded model. It asks for Accessibility the "
+                    + "first time, and asks you on screen before a risky step. Two Esc presses stop it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("MCP servers") {
                 if let error = mcp.configError {
                     Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)

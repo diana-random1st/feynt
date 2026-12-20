@@ -452,6 +452,8 @@ func run() async -> Int32 {
     var extras: [any AgentExtraTool] = [WebFetchTool(networkOpen: { network.open })]
     if let search = WebSearchTool.configured(networkOpen: { network.open }) { extras.append(search) }
     if !skills.isEmpty { extras.append(SkillTool(skills: skills)) }
+    // Only when the user has turned it on in the app: an agent does not get the screen by default.
+    if await client.computerEnabled() { extras.append(ComputerTool(client: client)) }
     extras += connections.tools
     let tools = AgentTools(workspace: workspace, sandbox: sandbox, auto: options.auto, approver: approver, extras: extras)
     tools.vision = info?.vision ?? false

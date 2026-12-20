@@ -74,6 +74,8 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
     let settings: AppSettings
     /// MCP servers whose tools the agent endpoints may offer: the trusted ones only.
     let mcp: MCPServers
+    /// Computer tasks; see `ComputerEndpoint.swift`.
+    let computer = ComputerRunner()
 
     init(engine: EngineController, settings: AppSettings, mcp: MCPServers) {
         self.engine = engine
@@ -151,6 +153,8 @@ final class APIServer: ObservableObject, EngineLifecycleObserver {
             // client from an earlier revision probing for either gets the answer the spec
             // asks for rather than a generic 404.
             responder.send(status: 405, contentType: "text/plain", body: Data())
+        case ("GET", "/computer"), ("POST", "/computer"):
+            handleComputer(request, responder)
         case ("GET", "/.well-known/agent-card.json"):
             responder.sendJSON(status: 200, object: agentCard())
         case ("POST", "/a2a"):
