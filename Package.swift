@@ -9,6 +9,8 @@ let package = Package(
         .library(name: "FeyntInference", targets: ["FeyntInference"]),
         // Computer use, shared with Diana: the action language, agent loop and risk gate.
         .library(name: "FeyntComputerCore", targets: ["FeyntComputerCore"]),
+        // Its macOS side and ComputerHost, the entry point an app hosts.
+        .library(name: "FeyntComputer", targets: ["FeyntComputer"]),
     ],
     dependencies: [
         // Apple's package plus two patches this drafter needs: hidden states from a
