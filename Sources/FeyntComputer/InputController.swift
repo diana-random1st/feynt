@@ -159,18 +159,22 @@ final class InputController {
 
     /// Types text into the focused element. `\n` presses Return and `\t` presses Tab; other
     /// text goes in Unicode chunks of ≤ 16 UTF-16 units. Text over 400 characters is pasted.
-    func type(_ text: String) async {
+    /// `oneCharacterPerEvent` sends each character as its own key press, for focus that is not a
+    /// text field: an app reading key presses (Calculator) takes only the first character of a chunk.
+    func type(_ text: String, oneCharacterPerEvent: Bool = false) async {
         guard !text.isEmpty, !Task.isCancelled else { return }
         if willPaste(text) {
             await paste(text)
             return
         }
         var previousWasKey = false
-        for (index, segment) in Self.segments(for: text).enumerated() {
+        let chunkLength = oneCharacterPerEvent ? 1 : Self.unicodeChunkLength
+        for (index, segment) in Self.segments(for: text, chunkLength: chunkLength).enumerated() {
             let isKey: Bool
             if case .key = segment { isKey = true } else { isKey = false }
             if index > 0 {
-                guard await pause(isKey || previousWasKey ? Self.keyPressGap : Self.typingChunkGap) else { return }
+                let keyGap = isKey || previousWasKey || oneCharacterPerEvent
+                guard await pause(keyGap ? Self.keyPressGap : Self.typingChunkGap) else { return }
             }
             switch segment {
             case .unicode(let units):
@@ -319,7 +323,7 @@ final class InputController {
     }
 
     /// Splits text into Unicode chunks (never splitting a grapheme cluster) and Return/Tab presses.
-    private static func segments(for text: String) -> [TypingSegment] {
+    private static func segments(for text: String, chunkLength: Int) -> [TypingSegment] {
         var result: [TypingSegment] = []
         var chunk: [UniChar] = []
         func flush() {
@@ -340,13 +344,13 @@ final class InputController {
                 continue
             }
             let units = Array(String(character).utf16)
-            if units.count > unicodeChunkLength {
+            if units.count > max(chunkLength, unicodeChunkLength) {
                 // An unusually long cluster (e.g. tag-sequence emoji): send it scalar by scalar.
                 flush()
                 for scalar in character.unicodeScalars { result.append(.unicode(Array(String(scalar).utf16))) }
                 continue
             }
-            if chunk.count + units.count > unicodeChunkLength { flush() }
+            if !chunk.isEmpty, chunk.count + units.count > chunkLength { flush() }
             chunk.append(contentsOf: units)
         }
         flush()

@@ -71,6 +71,24 @@ import Testing
         #expect(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
+    /// A malformed call is dropped when tools were declared and is the reply when none were.
+    @Test func aMalformedCallIsTextOnlyWithoutDeclaredTools() {
+        let broken = "<tool_call>\n<function=open \"Calculator\"\n</parameter>\n</function>\n</tool_call>"
+        func text(tools: [[String: any Sendable]]?) -> String {
+            var router = ReplyRouter(
+                promptTail: "<|im_start|>assistant\n<think></think>", format: .xmlFunction, tools: tools,
+                log: { _ in })
+            var out = ""
+            for event in router.consume(broken) + router.finish() {
+                if case .text(let chunk) = event { out += chunk }
+            }
+            return out
+        }
+        #expect(text(tools: nil).contains("open \"Calculator\""))
+        let declared: [[String: any Sendable]] = [["type": "function", "function": ["name": "open"]]]
+        #expect(text(tools: declared).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     /// Qwen4's template raises on `enable_thinking=false` with an effort beside it.
     @Test func theEffortReachesTheTemplateOnlyWithThinkingOn() {
         var options = GenerationOptions()

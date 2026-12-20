@@ -193,8 +193,12 @@ actor MLXEngine: InferenceEngine {
                         continuation.yield(.toolCall(ToolBridge.engineCall(from: call)))
                     case .rejectedToolCall(let rejected):
                         // Tool-call-shaped output that did not parse. Logged rather than
-                        // shown: as text it is protocol noise, and as a call it is a lie.
+                        // shown when tools were declared: as text it is protocol noise, and as
+                        // a call it is a lie. Without tools it is the reply (see ReplyRouter).
                         AppLog.write("rejected tool call: \(rejected)")
+                        if options.tools?.isEmpty ?? true {
+                            continuation.yield(.text(rejected.rawTextPreview))
+                        }
                     }
                 }
                 for event in splitter.finish() { continuation.yield(event) }

@@ -719,18 +719,20 @@ final class ActionExecutor: ActionExecuting {
             // unknown), and after the text before it is in: typing can enable a default button ("Type the
             // name to confirm" sheets, a Send that stays disabled while empty). A paste inserts newlines as
             // text and presses nothing.
+            // Not a text field (Calculator, a game, a canvas): one key press per character.
+            let perKey = !(field.role.map(UIElementInfo.textInputRoles.contains) ?? false)
             if !pastes, let newline = part.firstIndex(where: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) {
                 let before = String(part[..<newline])
                 if !before.isEmpty {
-                    await input.type(before)
+                    await input.type(before, oneCharacterPerEvent: perKey)
                     await settle(Self.keySettle)
                     await prepareKeyboard()
                     try Task.checkCancellation()
                 }
                 try await checkLiveKeyTarget("return", generation: gen)
-                await input.type(String(part[newline...]))
+                await input.type(String(part[newline...]), oneCharacterPerEvent: perKey)
             } else {
-                await input.type(part)
+                await input.type(part, oneCharacterPerEvent: perKey)
             }
         }
         await settle(Self.typeSettle)
