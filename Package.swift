@@ -5,7 +5,11 @@ import PackageDescription
 let package = Package(
     name: "Feynt",
     platforms: [.macOS(.v14)],
-    products: [.library(name: "FeyntInference", targets: ["FeyntInference"])],
+    products: [
+        .library(name: "FeyntInference", targets: ["FeyntInference"]),
+        // Computer use, shared with Diana: the action language, agent loop and risk gate.
+        .library(name: "FeyntComputerCore", targets: ["FeyntComputerCore"]),
+    ],
     dependencies: [
         // Apple's package plus two patches this drafter needs: hidden states from a
         // chosen ladder of target layers, and capture/rollback of a speculative round's
@@ -52,6 +56,9 @@ let package = Package(
         // Installed as `feynt`. Named apart from the app because `Feynt` and `feynt` are one
         // file on a case-insensitive volume.
         .executableTarget(name: "feynt-cli", dependencies: ["FeyntAgent", "CEdit"]),
+        // Computer use core, derived from Freefall (MIT, see Sources/FeyntComputerCore/NOTICE).
+        // Pure logic: action language, model sessions, agent loop, risk gate. No AppKit.
+        .target(name: "FeyntComputerCore", exclude: ["NOTICE"]),
         // The system's libedit, for line editing and history at the `feynt` prompt.
         .systemLibrary(name: "CEdit", path: "Sources/CEdit"),
     ]
@@ -71,4 +78,6 @@ if ProcessInfo.processInfo.environment["FEYNT_TESTS"] == "1" {
             name: "FeyntTests", dependencies: ["Feynt", "FeyntStream", "FeyntAgent"], path: "Tests/FeyntTests",
             // Schema fixtures of the structured-output tests vendored from mac-mlx.
             resources: [.copy("MacMLXConstraint/Fixtures")]))
+    package.targets.append(
+        .testTarget(name: "FeyntComputerCoreTests", dependencies: ["FeyntComputerCore"], exclude: ["Fixtures"]))
 }
