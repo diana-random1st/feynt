@@ -98,11 +98,11 @@ final class HTTPModelOpenAIConfigTests: XCTestCase {
         for style in APIKeyHeader.allCases {
             var config = ModelPreset.anthropic.makeConfig(apiKey: key, systemPrompt: "S")
             config.apiKeyHeader = style
-            config.extraHeaders = ["Authorization": "Bearer smuggled", "X-Title": "Freefall"]
+            config.extraHeaders = ["Authorization": "Bearer smuggled", "X-Title": "Feynt"]
             let request = try request(config)
             XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"), "\(style)")
             XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), key)
-            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Title"), "Freefall")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Title"), "Feynt")
         }
         // Even through the OpenAI-compatible backend and the model list.
         let openAIStyle = HTTPModelConfig(backend: .openAI, baseURL: URL(string: "https://api.anthropic.com/v1/")!,
@@ -136,7 +136,7 @@ final class HTTPModelOpenAIConfigTests: XCTestCase {
 
     func testExtraHeadersCantReplaceAuthOrContentHeaders() throws {
         var config = ModelPreset.openrouter.makeConfig(apiKey: key, systemPrompt: "S")
-        XCTAssertEqual(config.extraHeaders, ["HTTP-Referer": "https://github.com/kendrekaran/freefall", "X-Title": "Freefall"])
+        XCTAssertEqual(config.extraHeaders, ["HTTP-Referer": "https://github.com/kendrekaran/freefall", "X-Title": "Feynt"])
         config.extraHeaders["Authorization"] = "Bearer other"
         config.extraHeaders["content-type"] = "text/plain"
         config.extraHeaders["X-Custom"] = "1"
@@ -144,7 +144,7 @@ final class HTTPModelOpenAIConfigTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(key)")
         XCTAssertEqual(request.value(forHTTPHeaderField: "content-type"), "application/json")
         XCTAssertEqual(request.value(forHTTPHeaderField: "HTTP-Referer"), "https://github.com/kendrekaran/freefall")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Title"), "Freefall")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Title"), "Feynt")
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Custom"), "1")
         XCTAssertNil(request.value(forHTTPHeaderField: "x-api-key"))
     }
@@ -389,11 +389,11 @@ final class HTTPModelOpenAIConfigTests: XCTestCase {
             HTTPModelErrors.message(for: HTTPModelErrors.failure(status: status, body: body), config: config)
         }
         let auth = message(401, #"{"error":{"message":"Incorrect API key provided: sk-test-KEY-0123456789abcdef.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#, openai) // gitleaks:allow (upstream test fixture, not a key)
-        XCTAssertEqual(auth, "OpenAI rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(auth, "OpenAI rejected the API key (invalid api key). Check it in Feynt settings.")
         XCTAssertTrue(TurnResult(isError: true, subtype: "error", text: auth).looksLikeAuthError)
 
         let badGeminiKey = message(400, #"[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]"#, gemini)
-        XCTAssertEqual(badGeminiKey, "Google Gemini rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(badGeminiKey, "Google Gemini rejected the API key (invalid api key). Check it in Feynt settings.")
         XCTAssertTrue(badGeminiKey.contains("API key"))
 
         let cases: [(Int, String, HTTPModelConfig, String)] = [
@@ -422,7 +422,7 @@ final class HTTPModelOpenAIConfigTests: XCTestCase {
         XCTAssertTrue(inStream.contains("OpenRouter had a server error (HTTP 502)"), inStream)
         let lmstudio = ModelPreset.lmstudio.makeConfig(model: "m", systemPrompt: "S")
         XCTAssertEqual(HTTPModelErrors.transportMessage(code: URLError.cannotConnectToHost.rawValue, config: lmstudio),
-                       "Couldn't connect to LM Studio at localhost:1234. Start its local server (in LM Studio: Developer tab, Start Server) and check the base URL in Freefall Settings.")
+                       "Couldn't connect to LM Studio at localhost:1234. Start its local server (in LM Studio: Developer tab, Start Server) and check the base URL in Feynt settings.")
     }
 
     func testRejectedFeatureDetection() {
@@ -644,7 +644,7 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
     func testHTTPErrors() async throws {
         let unauthorized = try await failingTurn(.json(status: 401,
             #"{"error":{"message":"Incorrect API key provided: sk-test-KEY-0123456789abcdef","type":"invalid_request_error","code":"invalid_api_key"}}"#)) // gitleaks:allow (upstream test fixture, not a key)
-        XCTAssertEqual(unauthorized, "OpenAI rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(unauthorized, "OpenAI rejected the API key (invalid api key). Check it in Feynt settings.")
         XCTAssertTrue(unauthorized.contains("API key") && unauthorized.contains("OpenAI"))
 
         let missing = try await failingTurn(.json(status: 404,
@@ -670,7 +670,7 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
         config = ModelPreset.gemini.makeConfig(apiKey: Self.key, systemPrompt: "S")
         let notice = try await failingTurn(.json(status: 400,
             #"[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]"#))
-        XCTAssertEqual(notice, "Google Gemini rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(notice, "Google Gemini rejected the API key (invalid api key). Check it in Feynt settings.")
         XCTAssertEqual(server.chatRequests.count, 1, "a key error is not retried")
         XCTAssertEqual(server.chatRequests[0].url.absoluteString,
                        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
@@ -808,7 +808,7 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
         XCTAssertEqual(request.url.absoluteString, "https://openrouter.ai/api/v1/messages")
         XCTAssertEqual(request.header("authorization"), "Bearer \(Self.key)")
         XCTAssertNil(request.header("x-api-key"))
-        XCTAssertEqual(request.header("X-Title"), "Freefall")
+        XCTAssertEqual(request.header("X-Title"), "Feynt")
         XCTAssertEqual(request.header("HTTP-Referer"), "https://github.com/kendrekaran/freefall")
     }
 
@@ -880,7 +880,7 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
         server.enqueueChat(.json(status: 401, #"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}"#))
         let denied = await HTTPModelSession.testConnection(openai, urlSession: urlSession)
         XCTAssertFalse(denied.ok)
-        XCTAssertEqual(denied.message, "OpenAI rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(denied.message, "OpenAI rejected the API key (invalid api key). Check it in Feynt settings.")
 
         let kimi = ModelPreset.kimi.makeConfig(apiKey: Self.key, systemPrompt: "S")
         server.enqueueChat(.sse(SSE.reply(["ready"])))
@@ -908,7 +908,7 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
         XCTAssertTrue(retried.ok, retried.message)
 
         let missing = await HTTPModelSession.testConnection(ModelPreset.groq.makeConfig(systemPrompt: "S"), urlSession: urlSession)
-        XCTAssertEqual(missing.message, "Add your Groq API key in Freefall Settings.")
+        XCTAssertEqual(missing.message, "Add your Groq API key in Feynt settings.")
         XCTAssertEqual(server.chatRequests.count, 7, "no request without a key")
     }
 
@@ -949,7 +949,7 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
         request = try XCTUnwrap(server.requests.last)
         XCTAssertEqual(request.url.absoluteString, "https://openrouter.ai/api/v1/models")
         XCTAssertNil(request.header("authorization"))
-        XCTAssertEqual(request.header("X-Title"), "Freefall")
+        XCTAssertEqual(request.header("X-Title"), "Feynt")
 
         // Explicit URL with a key (DeepSeek): bearer.
         server.setGET("/models", .json(status: 200, #"{"object":"list","data":[{"id":"deepseek-v4-pro"},{"id":"deepseek-flash"}]}"#))
@@ -978,7 +978,7 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
         let openai = try XCTUnwrap(config)
         server.setGET("/v1/models", .json(status: 401, #"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}"#))
         let denied = await listingError(openai)
-        XCTAssertEqual(denied, "OpenAI rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(denied, "OpenAI rejected the API key (invalid api key). Check it in Feynt settings.")
 
         server.setGET("/v1/models", .json(status: 404, #"{"error":"not found"}"#))
         let notFound = await listingError(ModelPreset.minimax.makeConfig(apiKey: Self.key, systemPrompt: "S"))
@@ -986,16 +986,16 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
 
         server.setGET("/models", .json(status: 401, #"{"error":{"message":"Authentication Fails"}}"#))
         let noKey = await listingError(ModelPreset.deepseek.makeConfig(systemPrompt: "S"), modelsURL: ModelPreset.deepseek.modelsURL)
-        XCTAssertEqual(noKey, "Add your DeepSeek API key in Freefall Settings.")
+        XCTAssertEqual(noKey, "Add your DeepSeek API key in Feynt settings.")
 
         let requestsBefore = server.requests.count
         let missingKey = await listingError(ModelPreset.groq.makeConfig(systemPrompt: "S"))
-        XCTAssertEqual(missingKey, "Add your Groq API key in Freefall Settings.")
+        XCTAssertEqual(missingKey, "Add your Groq API key in Feynt settings.")
         XCTAssertEqual(server.requests.count, requestsBefore, "no request without a key")
 
         server.setGET("/v1/models", .json(status: 200, "<html>hello</html>"))
         let unreadable = await listingError(openai)
-        XCTAssertEqual(unreadable, "OpenAI sent a model list Freefall couldn't read. Type the model name instead.")
+        XCTAssertEqual(unreadable, "OpenAI sent a model list Feynt couldn't read. Type the model name instead.")
 
         server.answerEverything(with: .failure(.cannotConnectToHost))
         let down = await listingError(ModelPreset.lmstudio.makeConfig(systemPrompt: "S"))
@@ -1046,6 +1046,6 @@ final class HTTPModelOpenAISessionTests: XCTestCase {
                                          executor: executor, ui: ui, settings: { AgentSettings(settleDelayMs: 0, instantCommands: false) })
         controller.submit("open safari", source: .typed)
         await waitUntil("error") { if case .error = controller.phase { return true } else { return false } }
-        XCTAssertEqual(ui.errors, ["OpenAI rejected the API key (invalid api key). Check it in Freefall Settings."])
+        XCTAssertEqual(ui.errors, ["OpenAI rejected the API key (invalid api key). Check it in Feynt settings."])
     }
 }

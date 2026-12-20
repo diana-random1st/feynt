@@ -96,7 +96,7 @@ public enum OpenCodeCLI {
             "agent": [
                 agentName: [
                     "mode": "primary",
-                    "description": "Freefall: controls the Mac with line commands",
+                    "description": "\(ComputerIdentity.name): controls the Mac with line commands",
                     "prompt": agentPrompt,
                     "permission": agentPermissions,
                 ] as [String: Any],

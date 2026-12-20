@@ -165,7 +165,7 @@ enum HTTPModelErrors {
 
     /// A specific, actionable message for the user. Never contains the API key.
     static func message(for error: Error, config: HTTPModelConfig) -> String {
-        if let error = error as? HTTPModelSessionError { return error.errorDescription ?? "Check Freefall Settings." }
+        if let error = error as? HTTPModelSessionError { return error.errorDescription ?? "Check \(ComputerIdentity.name) settings." }
         if let error = error as? URLError { return transportMessage(code: error.code.rawValue, config: config) }
         guard let failure = error as? HTTPModelFailure else {
             let detail = sanitizedDetail(error.localizedDescription, secret: config.apiKey)
@@ -189,12 +189,12 @@ enum HTTPModelErrors {
                 return "\(config.model) returned an empty reply. Try again."
             }
         case .invalidResponse:
-            return "\(provider) sent a reply Freefall couldn't read. Check the base URL in Freefall Settings."
+            return "\(provider) sent a reply \(ComputerIdentity.name) couldn't read. Check the base URL in \(ComputerIdentity.name) settings."
         case .invalidRequest:
-            return "Freefall couldn't build the request for \(provider). Check the model settings in Freefall Settings."
+            return "\(ComputerIdentity.name) couldn't build the request for \(provider). Check the model settings in \(ComputerIdentity.name) settings."
         case let .redirected(host):
             let target = host.map { " (\($0))" } ?? ""
-            return "\(provider) redirected the request to another server\(target). Freefall doesn't follow that, so your API key and screen stay private. Check the base URL in Freefall Settings."
+            return "\(provider) redirected the request to another server\(target). \(ComputerIdentity.name) doesn't follow that, so your API key and screen stay private. Check the base URL in \(ComputerIdentity.name) settings."
         }
     }
 
@@ -206,11 +206,11 @@ enum HTTPModelErrors {
             return "\(provider) doesn't offer a model list at \(path.isEmpty ? config.hostDescription : path) (404). Type the model name instead."
         }
         if status == 401 || status == 403, config.trimmedAPIKey.isEmpty {
-            return HTTPModelSessionError.missingAPIKey(provider: provider).errorDescription ?? "Add your API key in Freefall Settings."
+            return HTTPModelSessionError.missingAPIKey(provider: provider).errorDescription ?? "Add your API key in \(ComputerIdentity.name) settings."
         }
         let failure = failure(status: status, body: body)
         if config.backend == .ollama {
-            return "Ollama couldn't list its models (HTTP \(status)). Check the Ollama URL in Freefall Settings."
+            return "Ollama couldn't list its models (HTTP \(status)). Check the Ollama URL in \(ComputerIdentity.name) settings."
         }
         return message(for: failure, config: config)
     }
@@ -225,7 +225,7 @@ enum HTTPModelErrors {
         if config.backend == .ollama {
             let lowered = (message ?? "").lowercased()
             if lowered.contains("page not found") {
-                return "The server at \(config.hostDescription) doesn't look like Ollama (no /api/chat). Check the Ollama URL in Freefall Settings."
+                return "The server at \(config.hostDescription) doesn't look like Ollama (no /api/chat). Check the Ollama URL in \(ComputerIdentity.name) settings."
             }
             if status == 404 || (lowered.contains("not found") && lowered.contains("model")) {
                 return "Ollama doesn't have \(model). Run: ollama pull \(model)"
@@ -234,7 +234,7 @@ enum HTTPModelErrors {
                 return "Ollama needs you to sign in to use \(model). Run: ollama signin"
             }
             if lowered.contains("does not support") && lowered.contains("image") {
-                return "\(model) can't read screenshots. Pick a vision model, or set screenshots to Never in Freefall Settings."
+                return "\(model) can't read screenshots. Pick a vision model, or set screenshots to Never in \(ComputerIdentity.name) settings."
             }
             return "Ollama couldn't run \(model)." + details
         }
@@ -243,13 +243,13 @@ enum HTTPModelErrors {
         if effective == 400 || effective == nil, messageSaysKeyIsInvalid(message) { effective = 401 }
         switch effective {
         case 401:
-            return "\(provider) rejected the API key (invalid api key). Check it in Freefall Settings."
+            return "\(provider) rejected the API key (invalid api key). Check it in \(ComputerIdentity.name) settings."
         case 403:
-            return "\(provider) rejected the API key (invalid api key), or it isn't allowed to use \(model). Check it in Freefall Settings."
+            return "\(provider) rejected the API key (invalid api key), or it isn't allowed to use \(model). Check it in \(ComputerIdentity.name) settings."
         case 402:
             return "\(provider) says the account can't pay for \(model) (402). Top up or check your plan, then try again." + details
         case 404:
-            return "\(provider) couldn't find the model \"\(model)\" (404). Check the model name and base URL in Freefall Settings." + details
+            return "\(provider) couldn't find the model \"\(model)\" (404). Check the model name and base URL in \(ComputerIdentity.name) settings." + details
         case 413:
             return "The request was too large for \(provider) (413). Start a new conversation, or use fewer screenshots." + details
         case 429:
@@ -321,11 +321,11 @@ enum HTTPModelErrors {
              .cannotFindHost where ollama && config.isLoopbackHost:
             return "Ollama isn't running. Open the Ollama app or run: ollama serve"
         case .cannotConnectToHost where config.backend == .openAI && config.isLoopbackHost:
-            return "Couldn't connect to \(provider) at \(host). Start its local server (in LM Studio: Developer tab, Start Server) and check the base URL in Freefall Settings."
+            return "Couldn't connect to \(provider) at \(host). Start its local server (in LM Studio: Developer tab, Start Server) and check the base URL in \(ComputerIdentity.name) settings."
         case .cannotConnectToHost:
             return ollama
-                ? "Couldn't connect to Ollama at \(host). Check that it's running and the URL in Freefall Settings."
-                : "Couldn't connect to \(host). Check your internet connection and the base URL in Freefall Settings."
+                ? "Couldn't connect to Ollama at \(host). Check that it's running and the URL in \(ComputerIdentity.name) settings."
+                : "Couldn't connect to \(host). Check your internet connection and the base URL in \(ComputerIdentity.name) settings."
         case .timedOut:
             return ollama
                 ? "Ollama didn't respond within \(seconds) s. The model may still be loading; try again in a moment."
@@ -333,17 +333,17 @@ enum HTTPModelErrors {
         case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
             return "You're offline. Check your internet connection and try again."
         case .cannotFindHost, .dnsLookupFailed:
-            return "Couldn't find \(host). Check your internet connection and the base URL in Freefall Settings."
+            return "Couldn't find \(host). Check your internet connection and the base URL in \(ComputerIdentity.name) settings."
         case .networkConnectionLost:
             return "The connection to \(provider) was lost. Try again."
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot, .clientCertificateRejected,
              .clientCertificateRequired:
-            return "Couldn't make a secure connection to \(host). Check the base URL in Freefall Settings."
+            return "Couldn't make a secure connection to \(host). Check the base URL in \(ComputerIdentity.name) settings."
         case .appTransportSecurityRequiresSecureConnection:
-            return "\(host) needs an https:// base URL. Fix it in Freefall Settings."
+            return "\(host) needs an https:// base URL. Fix it in \(ComputerIdentity.name) settings."
         case .badURL, .unsupportedURL:
-            return "The \(provider) base URL isn't valid. Check it in Freefall Settings."
+            return "The \(provider) base URL isn't valid. Check it in \(ComputerIdentity.name) settings."
         case .cancelled:
             return "The request to \(provider) was cancelled."
         default:

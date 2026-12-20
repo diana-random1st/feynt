@@ -26,10 +26,13 @@ public final class ComputerHost {
     /// before the first task.
     public var onPhaseChange: ((AgentPhase) -> Void)?
 
-    /// `settingsSuite` names the UserDefaults suite of the loop's own settings.
+    /// `settingsSuite` names the UserDefaults suite of the loop's own settings; `assistant` is
+    /// the name shown on the overlay pointer and in messages.
     public init(
-        settingsSuite: String, ui: AgentUI, makeSession: @escaping @MainActor (ComputerHost) -> ClaudeSessioning
+        settingsSuite: String, assistant: String = "Feynt", ui: AgentUI,
+        makeSession: @escaping @MainActor (ComputerHost) -> ClaudeSessioning
     ) {
+        ComputerIdentity.name = assistant
         settings = AppSettings(defaults: UserDefaults(suiteName: settingsSuite) ?? .standard)
         self.ui = ui
         self.makeSession = makeSession

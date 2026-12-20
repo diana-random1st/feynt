@@ -206,7 +206,7 @@ public final class OpenCodeSession: ClaudeSessioning {
     private func createSession(generation gen: UInt64, server: OpenCodeServerProcess) {
         Task { [weak self] in
             do {
-                let created = try await self?.post(server, path: "/session", body: ["title": "Freefall"])
+                let created = try await self?.post(server, path: "/session", body: ["title": "\(ComputerIdentity.name)"])
                 guard let self, self.generation == gen else { return }
                 guard let id = created?["id"] as? String else { throw OpenCodeError.failed("OpenCode didn't create a session.") }
                 self.sessionID = id
@@ -335,7 +335,7 @@ public final class OpenCodeSession: ClaudeSessioning {
             do {
                 config = try validConfig()
             } catch {
-                deliverLater(failureEvents(message: (error as? LocalizedError)?.errorDescription ?? "Check the model in Freefall Settings.", durationMs: 0))
+                deliverLater(failureEvents(message: (error as? LocalizedError)?.errorDescription ?? "Check the model in \(ComputerIdentity.name) settings.", durationMs: 0))
                 continue
             }
             if server.agentPrompt != currentAgentPrompt() {
@@ -382,7 +382,7 @@ public final class OpenCodeSession: ClaudeSessioning {
             turn.text = Self.toolCallPlaceholder(tool)
         }
         guard !turn.text.isEmpty else {
-            fail(turn, message: "OpenCode returned an empty reply from \(turn.config.model). Try again, or pick another model in Freefall Settings.")
+            fail(turn, message: "OpenCode returned an empty reply from \(turn.config.model). Try again, or pick another model in \(ComputerIdentity.name) settings.")
             return
         }
         active = nil
@@ -428,7 +428,7 @@ public final class OpenCodeSession: ClaudeSessioning {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = trimmed.lowercased()
         if lowered.contains("free usage") || lowered.contains("free limit") || lowered.contains("free tier") {
-            return "OpenCode's free usage limit is reached for now. Try again later, pick another provider in Freefall Settings, or subscribe to OpenCode Go."
+            return "OpenCode's free usage limit is reached for now. Try again later, pick another provider in \(ComputerIdentity.name) settings, or subscribe to OpenCode Go."
         }
         if lowered.contains("opencode") { return trimmed }
         return "OpenCode: \(trimmed.isEmpty ? "the request failed." : trimmed)"
@@ -438,7 +438,7 @@ public final class OpenCodeSession: ClaudeSessioning {
     /// parser reports it as invalid and the agent loop asks the model for commands (a line starting with a
     /// letter would pass as prose and end the task with it shown to the user).
     nonisolated static func toolCallPlaceholder(_ tool: String) -> String {
-        "#tool-call \(tool): no tools exist here; write Freefall commands as plain lines\n"
+        "#tool-call \(tool): no tools exist here; write \(ComputerIdentity.name) commands as plain lines\n"
     }
 
     /// Answers a tool's permission request with "reject" (the tool never runs). Falls back to the older
@@ -476,7 +476,7 @@ public final class OpenCodeSession: ClaudeSessioning {
         return false
     }
 
-    static let toolRejection = "No tools are available. Reply only with Freefall commands, one per line, as plain text."
+    static let toolRejection = "No tools are available. Reply only with \(ComputerIdentity.name) commands, one per line, as plain text."
 
     private func abortOpenCodeSession() {
         guard let server, let sessionID else { return }

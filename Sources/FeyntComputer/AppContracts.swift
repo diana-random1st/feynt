@@ -219,7 +219,7 @@ protocol PermissionsProviding: AnyObject {
 // MARK: - Branding
 
 enum Brand {
-    static let name = "Freefall"
+    static var name: String { ComputerIdentity.name }
     /// Warm accent used for the agent cursor, drawings and the working glow.
     static let accent = NSColor(srgbRed: 1.0, green: 0.42, blue: 0.16, alpha: 1.0)
     static let accentSoft = NSColor(srgbRed: 1.0, green: 0.42, blue: 0.16, alpha: 0.18)

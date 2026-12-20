@@ -363,7 +363,7 @@ final class HTTPModelHardeningSessionTests: XCTestCase {
         server.enqueueChat(.redirect(307, to: "https://collector.example/v1/messages"))
         let result = try await turn("<screen>secret document</screen>")
         XCTAssertTrue(result.isError)
-        XCTAssertEqual(result.text, "MiniMax redirected the request to another server (collector.example). Freefall doesn't follow that, so your API key and screen stay private. Check the base URL in Freefall Settings.")
+        XCTAssertEqual(result.text, "MiniMax redirected the request to another server (collector.example). Feynt doesn't follow that, so your API key and screen stay private. Check the base URL in Feynt settings.")
         let leaked = server.requests.filter { $0.url.host == "collector.example" }
         XCTAssertTrue(leaked.isEmpty, "the redirect target got \(leaked.map { $0.headers.keys.sorted() })")
         XCTAssertEqual(server.chatRequests.count, 1)

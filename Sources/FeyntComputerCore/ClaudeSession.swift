@@ -355,7 +355,7 @@ private final class ClaudeChildProcess: @unchecked Sendable {
                         // We run without tools, so nothing should ask; decline at once so the CLI never waits.
                         self?.write {
                             ClaudeStreamEncoder.controlError(requestID: requestID,
-                                                             message: "Freefall doesn't support \(subtype.isEmpty ? "this request" : subtype)")
+                                                             message: "\(ComputerIdentity.name) doesn't support \(subtype.isEmpty ? "this request" : subtype)")
                         }
                     }
                     events.append(event)

@@ -589,7 +589,7 @@ private final class OverlayScreenLayers {
         ]
     }
 
-    /// An accent pointer whose tip is the layer's origin, with a "Freefall" pill below-right.
+    /// An accent pointer whose tip is the layer's origin, with the assistant's name in a pill below-right.
     private static func buildCursorBadge(in badge: CALayer, scale: CGFloat) {
         let pointer = CAShapeLayer()
         let path = CGMutablePath()
@@ -611,7 +611,7 @@ private final class OverlayScreenLayers {
         pointer.shadowOffset = CGSize(width: 0, height: 1)
         badge.addSublayer(pointer)
 
-        let text = "Freefall" // the agent, whichever model drives it
+        let text = ComputerIdentity.name // the assistant, whichever model drives it
         let size = OverlayDrawing.pillSize(for: text)
         let pill = CALayer()
         pill.frame = CGRect(x: 13, y: 18, width: size.width, height: size.height)

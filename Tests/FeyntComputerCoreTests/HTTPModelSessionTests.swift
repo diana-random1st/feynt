@@ -547,7 +547,7 @@ final class HTTPModelConfigAndHistoryTests: XCTestCase {
         config = ModelPreset.minimax.makeConfig(apiKey: key, systemPrompt: "S", baseURL: URL(string: "ftp://x.y")!)
         XCTAssertEqual(config.validationError(), .invalidBaseURL(provider: "x.y"))
         let message = HTTPModelSessionError.missingAPIKey(provider: "MiniMax").errorDescription ?? ""
-        XCTAssertTrue(message.contains("API key") && message.contains("Freefall Settings"), message)
+        XCTAssertTrue(message.contains("API key") && message.contains("Feynt settings"), message)
     }
 
     func testConfigNeverPrintsTheAPIKey() {
@@ -744,7 +744,7 @@ final class HTTPModelConfigAndHistoryTests: XCTestCase {
             HTTPModelErrors.message(for: failure, config: config)
         }
         let auth = message(.api(status: 401, type: "authentication_error", message: "invalid x-api-key", code: nil), minimax)
-        XCTAssertEqual(auth, "MiniMax rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(auth, "MiniMax rejected the API key (invalid api key). Check it in Feynt settings.")
         XCTAssertTrue(TurnResult(isError: true, subtype: "error", text: auth).looksLikeAuthError)
         XCTAssertTrue(message(.api(status: 403, type: "permission_error", message: nil, code: nil), anthropic)
             .hasPrefix("Anthropic rejected the API key (invalid api key)"))
@@ -1130,7 +1130,7 @@ final class HTTPModelSessionTests: XCTestCase {
     func testUnauthorized() async throws {
         let (notice, result) = try await failingTurn(.json(status: 401,
             #"{"type":"error","error":{"type":"authentication_error","message":"invalid api key \#(Self.key)"}}"#))
-        XCTAssertEqual(notice, "MiniMax rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(notice, "MiniMax rejected the API key (invalid api key). Check it in Feynt settings.")
         XCTAssertTrue(result.looksLikeAuthError)
     }
 
@@ -1184,7 +1184,7 @@ final class HTTPModelSessionTests: XCTestCase {
             #"{"base_resp":{"status_code":1004,"status_msg":"login fail: Please carry the API secret key"}}"#)
         response.headers["Content-Type"] = "application/json; charset=utf-8"
         let (notice, result) = try await failingTurn(response)
-        XCTAssertEqual(notice, "MiniMax rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(notice, "MiniMax rejected the API key (invalid api key). Check it in Feynt settings.")
         XCTAssertTrue(result.looksLikeAuthError)
     }
 
@@ -1347,7 +1347,7 @@ final class HTTPModelSessionTests: XCTestCase {
         config = ModelPreset.minimax.makeConfig(apiKey: "", systemPrompt: "S")
         XCTAssertThrowsError(try session.start()) { error in
             let message = (error as? LocalizedError)?.errorDescription ?? ""
-            XCTAssertEqual(message, "Add your MiniMax API key in Freefall Settings.")
+            XCTAssertEqual(message, "Add your MiniMax API key in Feynt settings.")
         }
         XCTAssertFalse(session.isRunning)
         XCTAssertThrowsError(try session.send(text: "x", imageJPEG: nil, priority: nil))
@@ -1371,7 +1371,7 @@ final class HTTPModelSessionTests: XCTestCase {
         config?.apiKey = ""
         try session.send(text: "x", imageJPEG: nil, priority: nil)
         await waitForResults(1)
-        XCTAssertEqual(results.first?.text, "Add your MiniMax API key in Freefall Settings.")
+        XCTAssertEqual(results.first?.text, "Add your MiniMax API key in Feynt settings.")
         XCTAssertTrue(results.first?.isError ?? false)
         XCTAssertTrue(server.chatRequests.isEmpty)
     }
@@ -1501,13 +1501,13 @@ final class HTTPModelSessionTests: XCTestCase {
         server.enqueueChat(.json(status: 401, #"{"type":"error","error":{"type":"authentication_error","message":"invalid"}}"#))
         let denied = await HTTPModelSession.testConnection(config, urlSession: urlSession)
         XCTAssertFalse(denied.ok)
-        XCTAssertEqual(denied.message, "MiniMax rejected the API key (invalid api key). Check it in Freefall Settings.")
+        XCTAssertEqual(denied.message, "MiniMax rejected the API key (invalid api key). Check it in Feynt settings.")
 
         var noKey = config
         noKey.apiKey = ""
         let missing = await HTTPModelSession.testConnection(noKey, urlSession: urlSession)
         XCTAssertFalse(missing.ok)
-        XCTAssertEqual(missing.message, "Add your MiniMax API key in Freefall Settings.")
+        XCTAssertEqual(missing.message, "Add your MiniMax API key in Feynt settings.")
         XCTAssertEqual(server.chatRequests.count, 2, "no request without a key")
 
         let ollama = ModelPreset.ollama.makeConfig(systemPrompt: "S")

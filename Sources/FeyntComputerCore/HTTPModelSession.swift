@@ -210,7 +210,7 @@ public final class HTTPModelSession: ClaudeSessioning {
     public nonisolated static func testConnection(_ config: HTTPModelConfig, urlSession: URLSession? = nil) async -> ModelConnectionTest {
         if let problem = config.validationError() {
             return ModelConnectionTest(ok: false, firstTokenMs: nil, totalMs: nil,
-                                       message: problem.errorDescription ?? "Check Freefall Settings.")
+                                       message: problem.errorDescription ?? "Check \(ComputerIdentity.name) settings.")
         }
         var probe = config
         probe.systemPrompt = "You are a connection test. Reply with exactly one word."
@@ -274,7 +274,7 @@ public final class HTTPModelSession: ClaudeSessioning {
     public nonisolated static func listModels(_ config: HTTPModelConfig, modelsURL: URL? = nil,
                                               urlSession: URLSession? = nil) async throws -> [String] {
         if let problem = config.endpointValidationError(), modelsURL == nil || problem != .missingAPIKey(provider: config.providerName) {
-            throw ModelListingError(message: problem.errorDescription ?? "Check Freefall Settings.")
+            throw ModelListingError(message: problem.errorDescription ?? "Check \(ComputerIdentity.name) settings.")
         }
         let request = HTTPModelWire.modelsRequest(for: config, modelsURL: modelsURL)
         let session = urlSession ?? makeURLSession()
@@ -298,7 +298,7 @@ public final class HTTPModelSession: ClaudeSessioning {
                                                                             url: request.url, config: config))
         }
         guard let names = HTTPModelWire.modelNames(inListBody: data) else {
-            throw ModelListingError(message: "\(config.providerName) sent a model list Freefall couldn't read. Type the model name instead.")
+            throw ModelListingError(message: "\(config.providerName) sent a model list \(ComputerIdentity.name) couldn't read. Type the model name instead.")
         }
         return Array(Set(names)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
@@ -346,7 +346,7 @@ public final class HTTPModelSession: ClaudeSessioning {
                 config = try validConfig()
             } catch {
                 // The provider changed under us (key removed…): this turn fails, the next one may still run.
-                let message = (error as? LocalizedError)?.errorDescription ?? "Check the model settings in Freefall Settings."
+                let message = (error as? LocalizedError)?.errorDescription ?? "Check the model settings in \(ComputerIdentity.name) settings."
                 history = HTTPModelHistory.appendingUser(next.blocks, to: history, compactOlderScreens: false)
                 deliverLater(failureEvents(message: message, durationMs: 0, usage: HTTPUsage()))
                 continue

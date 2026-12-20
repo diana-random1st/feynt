@@ -194,8 +194,9 @@ final class ClaudeLaunchConfigTests: XCTestCase {
     }
 
     func testSystemPromptAndTurnMessages() {
-        XCTAssertEqual(SystemPrompt.build(), SystemPrompt.base)
-        XCTAssertEqual(SystemPrompt.build(customInstructions: "  \n "), SystemPrompt.base)
+        XCTAssertEqual(SystemPrompt.build(assistant: "Diana"), SystemPrompt.base)
+        XCTAssertEqual(SystemPrompt.build(customInstructions: "  \n ", assistant: "Diana"), SystemPrompt.base)
+        XCTAssertTrue(SystemPrompt.build(assistant: "Feynt").hasPrefix("You are Feynt,"))
         XCTAssertTrue(SystemPrompt.build(customInstructions: "Be brief").hasSuffix("# The user's preferences\nBe brief"))
         XCTAssertEqual(TurnMessage.task("go", observation: "<screen/>"), "<screen/>\n\n<user>go</user>")
         let steer = TurnMessage.steer("stop", observation: "<s/>")

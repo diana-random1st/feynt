@@ -203,7 +203,7 @@ public enum ClaudeCLI {
         } else if version == nil || version?.timedOut == true || version?.status != 0 {
             status.detail = "Found Claude Code at \(path), but it didn't run. Try reinstalling it."
         } else {
-            status.detail = "Couldn't check the sign-in status. Run claude auth login in Terminal if Freefall can't reach Claude."
+            status.detail = "Couldn't check the sign-in status. Run claude auth login in Terminal if \(ComputerIdentity.name) can't reach Claude."
         }
         return status
     }

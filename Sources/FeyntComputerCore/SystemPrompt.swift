@@ -96,7 +96,7 @@ public enum SystemPrompt {
 
     /// The full system prompt, with the user's custom instructions appended.
     /// `assistant` is the name the model is told it has: Diana and Feynt share this prompt.
-    public static func build(customInstructions: String = "", assistant: String = "Diana") -> String {
+    public static func build(customInstructions: String = "", assistant: String = ComputerIdentity.name) -> String {
         let named = assistant == "Diana" ? base : base.replacingOccurrences(of: "You are Diana,", with: "You are \(assistant),")
         let custom = customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !custom.isEmpty else { return named }

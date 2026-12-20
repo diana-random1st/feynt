@@ -960,7 +960,7 @@ final class AgentControllerTests: XCTestCase {
         controller.frontmostIsSelf = { true }
         controller.submit("paste", source: .voice)
         await waitUntil("model asked") { session.sent.count == 1 }
-        XCTAssertTrue(executor.enqueued.isEmpty, "⌘V would land in Freefall's own Settings")
+        XCTAssertTrue(executor.enqueued.isEmpty, "⌘V would land in Feynt's own Settings")
     }
 
     func testBrowserShortcutRunsInstantlyInABrowser() async {
