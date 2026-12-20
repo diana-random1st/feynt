@@ -232,7 +232,7 @@ final class AgentControllerTests: XCTestCase {
         await waitUntil { controller.phase == .idle }
         await settle()
         XCTAssertEqual(session.sent.count, 2)
-        XCTAssertEqual(ui.said.last, "I couldn't turn Claude's reply into commands, so I stopped.")
+        XCTAssertEqual(ui.said.last, "I couldn't turn the model's reply into commands, so I stopped.")
     }
 
     func testInvalidLinesAlongsideActionsGoToFeedback() async {

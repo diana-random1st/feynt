@@ -1034,7 +1034,7 @@ public final class AgentController: ActionExecutorDelegate {
         let onlyInvalid = !finished.invalid.isEmpty && !finished.hadValidOutput
         guard (failure != nil && !onlyInvalid) || finished.sawUIAction || finished.sawLook
                 || (onlyInvalid && formatRetries < 1) else {
-            if onlyInvalid { ui.agentSaid("I couldn't turn Claude's reply into commands, so I stopped.") }
+            if onlyInvalid { ui.agentSaid("I couldn't turn the model's reply into commands, so I stopped.") }
             // Only say/annotations/prose: the model answered.
             finishTask()
             return

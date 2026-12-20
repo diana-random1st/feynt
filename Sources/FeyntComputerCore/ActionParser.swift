@@ -25,6 +25,7 @@ public enum ActionParser {
     /// closing tags), which is skipped. nil for any other line. Recovered commands are parsed and
     /// risk-checked like any other line.
     static func toolCallMarkup(_ line: String) -> String? {
+        if let qwen = qwenToolCallMarkup(line) { return qwen }
         guard line.contains("DSML"), line.contains("<") else { return nil }
         guard let start = line.range(of: "invoke name=\"") else { return "" }
         var payload = String(line[start.upperBound...])
@@ -36,6 +37,45 @@ public enum ActionParser {
         payload = payload.trimmingCharacters(in: .whitespaces)
         // Never recurse into more markup.
         return payload.contains("DSML") ? "" : payload
+    }
+
+    /// The reply as the model should see it in its history: Qwen tool-call markup rewritten as the plain
+    /// command lines it stood for. A model that sees its own earlier replies as markup keeps answering
+    /// in markup, one command per reply, and fell into clicking the same button forty times. Replies
+    /// without that markup come back unchanged.
+    public static func withoutToolCallMarkup(_ reply: String) -> String {
+        guard reply.contains("<tool_call") || reply.contains("<function=") else { return reply }
+        var lines: [String] = []
+        for raw in reply.components(separatedBy: "\n") {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.lowercased().hasSuffix("<tool_call>") {
+                line = String(line.dropLast(11)).trimmingCharacters(in: .whitespaces)
+            }
+            if let command = qwenToolCallMarkup(line) {
+                if !command.isEmpty { lines.append(command) }
+            } else if !line.isEmpty {
+                lines.append(line)
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Qwen models trained on XML tool calls sometimes wrap a command in that markup:
+    /// `<tool_call>` / `<function=open "Calculator"` / `</parameter>` / `</function>` / `</tool_call>`.
+    /// The function line gives the command after `<function=`; the other tags are skipped (""). nil for
+    /// any line that does not start with one of these tags.
+    static func qwenToolCallMarkup(_ line: String) -> String? {
+        let lower = line.lowercased()
+        guard lower.hasPrefix("<tool_call") || lower.hasPrefix("</tool_call") || lower.hasPrefix("<function=")
+                || lower.hasPrefix("</function") || lower.hasPrefix("<parameter") || lower.hasPrefix("</parameter")
+        else { return nil }
+        guard lower.hasPrefix("<function=") else { return "" }
+        var payload = String(line.dropFirst("<function=".count))
+        if let close = payload.range(of: "</") { payload = String(payload[..<close.lowerBound]) }
+        payload = payload.trimmingCharacters(in: .whitespaces)
+        while payload.hasSuffix(">") { payload.removeLast() }
+        payload = payload.trimmingCharacters(in: .whitespaces)
+        return payload.hasPrefix("<") ? "" : payload
     }
 
     /// Parses one line. Returns nil for blank lines, comments and code fences.
@@ -51,6 +91,10 @@ public enum ActionParser {
         // `click #3`
         if line.count >= 2, line.hasPrefix("`"), line.hasSuffix("`") {
             line = String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        // "Let me clear it.<tool_call>": a Qwen model opening its tool-call markup at the end of a line.
+        if line.count > 11, line.lowercased().hasSuffix("<tool_call>") {
+            line = String(line.dropLast(11)).trimmingCharacters(in: .whitespaces)
         }
         guard !line.isEmpty else { return nil }
         if let markup = toolCallMarkup(line) {

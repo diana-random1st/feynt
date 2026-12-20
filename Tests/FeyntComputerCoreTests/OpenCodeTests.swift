@@ -185,4 +185,28 @@ final class OpenCodeTests: XCTestCase {
         // Ordinary lines are untouched.
         XCTAssertNil(ActionParser.toolCallMarkup("type \"a < b\""))
     }
+
+    func testQwenToolCallMarkupIsTurnedIntoCommands() {
+        // Lines Qwen4-35B-A3B wrote for "open Calculator" through Feynt (recorded).
+        XCTAssertEqual(ActionParser.parse(line: "<function=open \"Calculator\""),
+                       ActionParser.parse(line: "open \"Calculator\""))
+        XCTAssertEqual(ActionParser.parse(line: "<function=click #12>"), ActionParser.parse(line: "click #12"))
+        for markup in ["<tool_call>", "</parameter>", "</function>", "</tool_call>", "<parameter=target>"] {
+            XCTAssertNil(ActionParser.parse(line: markup), markup)
+        }
+        XCTAssertNil(ActionParser.toolCallMarkup("type \"<function=x\""))
+        // The markup opened at the end of a prose line is dropped from what the user is told.
+        XCTAssertEqual(ActionParser.parse(line: "Let me clear it.<tool_call>"),
+                       ActionParser.parse(line: "Let me clear it."))
+    }
+
+    /// The history keeps the commands, not the markup, so the model goes on writing plain lines.
+    func testHistoryReplyLosesToolCallMarkup() {
+        let recorded = "<tool_call>\n<function=click #2\n</parameter>\n</function>\n</tool_call>"
+        XCTAssertEqual(ActionParser.withoutToolCallMarkup(recorded), "click #2")
+        XCTAssertEqual(ActionParser.withoutToolCallMarkup("Clearing first.<tool_call>\n<function=key escape\n</function>"),
+                       "Clearing first.\nkey escape")
+        let plain = "key escape\ntype \"58*39=\"\nlook\n"
+        XCTAssertEqual(ActionParser.withoutToolCallMarkup(plain), plain)
+    }
 }

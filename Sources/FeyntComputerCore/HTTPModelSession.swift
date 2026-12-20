@@ -459,7 +459,7 @@ public final class HTTPModelSession: ClaudeSessioning {
         }
         turn.finished = true
         active = nil
-        history.append(.assistant(turn.text))
+        history.append(.assistant(ActionParser.withoutToolCallMarkup(turn.text)))
         // A reply cut off by the output limit mid-line is not a complete message: its last line must not run
         // (`click #1` of `click #12`), so no `messageStop` (which would parse it) and a reason saying why.
         // (Ollama reports the limit as "length".)

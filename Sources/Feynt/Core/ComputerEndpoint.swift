@@ -64,6 +64,10 @@ final class ComputerRunner {
         guard await host.ensurePermissions() == .granted else { throw Refusal.accessibility }
 
         surface.reset()
+        // Each request is a task of its own, from an agent that says everything in it. Carried
+        // over, the earlier tasks' screens and answers stayed in the model's context, and it
+        // answered from a previous task or acted on element numbers from an older screen.
+        host.newConversation()
         sawWork = false
         let started = Date()
         let timeout = Task { [weak self] in

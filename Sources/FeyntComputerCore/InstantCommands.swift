@@ -203,6 +203,7 @@ public enum AppNotes {
         "com.googlecode.iterm2": "Return runs the typed command: check commands before sending Return",
         "com.microsoft.VSCode": "⇧⌘P opens the command palette; ⌘P opens a file by name",
         "com.apple.TextEdit": "⌘N makes a document; ⌘S saves",
+        "com.apple.calculator": "press Escape to clear, then type the whole expression ending in = in one command (type \"58*39=\"); read the answer from the display text, never work it out yourself",
     ]
 
     private static let lock = NSLock()

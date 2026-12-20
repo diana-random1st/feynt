@@ -51,6 +51,11 @@ public final class ComputerHost {
         startIfNeeded().submit(text, source: source)
     }
 
+    /// Forgets the earlier tasks: the next one starts a new conversation with the model.
+    public func newConversation() {
+        agent?.newConversation()
+    }
+
     public func stop() {
         agent?.stop()
         ConfirmPanel.shared.dismiss(answer: false)
