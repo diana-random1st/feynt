@@ -78,9 +78,10 @@ final class EngineController: ObservableObject {
         installedLocation(spec) != nil
     }
 
-    /// Loads a model or, when it is already resident, just makes it the active one. The
-    /// selection in settings follows from here so every surface that switches - chat, model
-    /// window, menu bar, API - shares one rule about what "switch" means.
+    /// Loads a model or, when it is already resident, just makes it the active one. It does
+    /// not change the selection in settings: an API request that names a model (a `feynt`
+    /// subagent asking for `small`) must not become the default for every client that says
+    /// `local` - computer use ran on the 4B after one subagent call. `switchTo` selects.
     func load(_ spec: ModelSpec) async {
         if residents[spec.id] != nil {
             activate(spec)
@@ -104,7 +105,6 @@ final class EngineController: ObservableObject {
         }
         state = .loading
         activeModel = spec
-        settings.selectedModelID = spec.id
         // No drafter in the spec means plain decode by design, not a missing download.
         // `FEYNT_PLAIN=1` loads without it for a measuring run: greedy speculation has to
         // produce exactly the plain decode's text, and that is the check it makes possible.
@@ -130,7 +130,6 @@ final class EngineController: ObservableObject {
     private func activate(_ spec: ModelSpec) {
         guard let resident = residents[spec.id] else { return }
         activeModel = spec
-        settings.selectedModelID = spec.id
         speculative = resident.speculative
         state = .ready
         stats = GenerationStats()
@@ -167,7 +166,9 @@ final class EngineController: ObservableObject {
     /// Switching used to unload first so two 16 GB models were never resident at once. The
     /// machine has the memory, and a second resident model turns the switch back into an
     /// instant; what nobody uses the idle timer frees.
+    /// The one place a load becomes the selection: the user chose this model.
     func switchTo(_ spec: ModelSpec) async {
+        settings.selectedModelID = spec.id
         await load(spec)
     }
 

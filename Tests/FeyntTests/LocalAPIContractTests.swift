@@ -4,6 +4,24 @@ import Testing
 
 @MainActor
 @Suite struct LocalAPIContractTests {
+    /// A request that names another model loads it without making it the default: clients
+    /// that say `local` (computer use, pi) stay on the model the user chose.
+    @Test func aNamedRequestDoesNotChangeTheSelectedModel() async throws {
+        let suite = "feynt-select-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let chosen = settings.selectedModelID
+        let other = try #require(ModelCatalog.all.first { $0.id != chosen })
+        let engine = EngineController(
+            makeEngine: { _ in FixtureEngine(events: []) }, settings: settings,
+            installedLocation: { _ in FileManager.default.temporaryDirectory })
+        #expect(await engine.ensureLoaded(other))
+        #expect(engine.activeModel?.id == other.id && settings.selectedModelID == chosen)
+        await engine.switchTo(other)
+        #expect(settings.selectedModelID == other.id)
+    }
+
     @Test func finishingAnInFlightRequestAfterHostTeardownKeepsTheEngineAlive() async throws {
         let fixture = FixtureEngine(events: [.text("done")], waitToFinish: true)
         var host: APIHost? = try await APIHost.start(fixture: fixture)
