@@ -55,6 +55,8 @@ public final class AgentTools: @unchecked Sendable {
     public let extras: [any AgentExtraTool]
     /// The model reads images, so `read_file` on a picture hands it over.
     public var vision = false
+    /// The only built-in tools offered and run; nil offers all six. A subagent gets the reading ones.
+    let only: Set<String>?
 
     private let lock = NSLock()
     private var always: Set<ApprovalKind> = []
@@ -66,9 +68,10 @@ public final class AgentTools: @unchecked Sendable {
 
     public init(
         workspace: Workspace, sandbox: Sandbox, auto: AutoMode, approver: any AgentApprover,
-        extras: [any AgentExtraTool] = []
+        extras: [any AgentExtraTool] = [], only: Set<String>? = nil
     ) {
         self.workspace = workspace
+        self.only = only
         currentSandbox = sandbox
         self.auto = auto
         self.approver = approver
@@ -79,7 +82,13 @@ public final class AgentTools: @unchecked Sendable {
     }
 
     /// Every tool the model is offered: the built-in ones, then the extras.
-    public var toolDefinitions: [[String: Any]] { Self.definitions + extras.map(\.definition) }
+    public var toolDefinitions: [[String: Any]] {
+        Self.definitions.filter { only?.contains(Self.name(of: $0)) ?? true } + extras.map(\.definition)
+    }
+
+    static func name(of definition: [String: Any]) -> String {
+        (definition["function"] as? [String: Any])?["name"] as? String ?? ""
+    }
 
     /// The tool names, for the system prompt.
     public var toolNames: [String] {
@@ -197,6 +206,9 @@ public final class AgentTools: @unchecked Sendable {
         do {
             guard let arguments = try JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8)) as? [String: Any]
             else { throw Failure(message: "the arguments are not a JSON object") }
+            if let only, Self.definitions.contains(where: { Self.name(of: $0) == name }), !only.contains(name) {
+                throw Failure(message: "there is no tool named \(name) here; the tools are " + toolNames.joined(separator: ", "))
+            }
             switch name {
             case "read_file": return try readFile(arguments)
             case "list_files": return try listFiles(arguments)

@@ -74,7 +74,7 @@ public final class AgentSession {
 
     public init(
         tools: AgentTools, maxTurns: Int, output: any AgentOutput, context: SessionContext = SessionContext(),
-        hooks: HookRunner? = nil, complete: @escaping Complete
+        hooks: HookRunner? = nil, systemPrompt: String? = nil, complete: @escaping Complete
     ) {
         self.tools = tools
         self.maxTurns = max(maxTurns, 1)
@@ -83,7 +83,8 @@ public final class AgentSession {
         self.hooks = hooks
         messages = [[
             "role": "system",
-            "content": Self.systemPrompt(folder: tools.workspace.root.path, tools: tools.toolNames, context: context),
+            "content": systemPrompt
+                ?? Self.systemPrompt(folder: tools.workspace.root.path, tools: tools.toolNames, context: context),
         ]]
     }
 

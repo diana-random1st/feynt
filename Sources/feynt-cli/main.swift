@@ -23,6 +23,8 @@ let usage = """
       --think <level>       how much the model reasons before it acts: off, low (the
                             default), high or xhigh
       --model <id>          a model other than the one selected in Feynt
+      --subagent-model <id> the small model the agent tool hands subtasks to:
+                            small (default), tiny, another installed model, or off
       --port <n>            the app's port (default: its setting, else 19234)
       --max-turns <n>       requests per task before giving up (default 40)
       --context <tokens>    summarise the conversation at 3/4 of this many tokens
@@ -62,6 +64,7 @@ struct Options {
     /// to 5. A question answered from two files costs the same either way.
     var think: String? = "low"
     var model: String?
+    var subagentModel = "small"
     var port: Int?
     var maxTurns = 40
     var timing = false
@@ -122,6 +125,7 @@ func parse(_ arguments: [String]) -> Options {
             }
         case "--timing": options.timing = true
         case "--model": options.model = value(argument)
+        case "--subagent-model": options.subagentModel = value(argument)
         case "--port":
             guard let port = Int(value(argument)), (1 ... 65535).contains(port) else { fail("--port takes a port number") }
             options.port = port
@@ -332,7 +336,7 @@ final class Screen: AgentOutput, @unchecked Sendable {
     /// The argument a person would look for: the path, the pattern, the command.
     static func argument(of call: AgentToolCall) -> String {
         let arguments = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any]
-        for key in ["command", "path", "pattern", "url", "query", "name"] {
+        for key in ["command", "path", "pattern", "url", "query", "name", "task"] {
             if let value = arguments?[key] as? String {
                 let line = value.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
                 return line.count > 160 ? line.prefix(160) + "..." : line
@@ -454,6 +458,14 @@ func run() async -> Int32 {
     if !skills.isEmpty { extras.append(SkillTool(skills: skills)) }
     // Only when the user has turned it on in the app: an agent does not get the screen by default.
     if await client.computerEnabled() { extras.append(ComputerTool(client: client)) }
+    // Subtasks on a small local model, when it is on disk; the app keeps both resident.
+    if options.subagentModel != "off", let small = await client.installedModel(options.subagentModel) {
+        extras.append(SubagentTool(workspace: workspace, model: small, progress: { line in
+            Terminal.error("    ↳ " + AgentText.visible(line) + "\n")
+        }) { messages, definitions, model in
+            client.complete(messages: messages, tools: definitions, model: model, reasoning: nil, maxTokens: 4096)
+        })
+    }
     extras += connections.tools
     let tools = AgentTools(workspace: workspace, sandbox: sandbox, auto: options.auto, approver: approver, extras: extras)
     tools.vision = info?.vision ?? false

@@ -104,6 +104,22 @@ public struct AgentClient: Sendable {
         return ModelInfo(contextLength: entry["context_length"] as? Int, vision: entry["vision"] as? Bool ?? false)
     }
 
+    /// The id under which the app lists an installed model, for a name like `small`, `tiny`, a
+    /// repo or its last part; nil when the model is not on disk.
+    public func installedModel(_ name: String) async -> String? {
+        let aliases = ["small": "mlx-community/Qwen3.5-4B-MLX-4bit", "tiny": "mlx-community/Qwen3.5-2B-MLX-4bit"]
+        let wanted = (aliases[name.lowercased()] ?? name).lowercased()
+        var request = URLRequest(url: base.appendingPathComponent("v1/models"))
+        request.timeoutInterval = 5
+        guard let (data, _) = try? await session.data(for: request),
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let entries = root["data"] as? [[String: Any]]
+        else { return nil }
+        return entries.compactMap { $0["id"] as? String }.first {
+            $0.lowercased() == wanted || $0.lowercased().hasSuffix("/" + wanted)
+        }
+    }
+
     /// Has the app load the model and prefill `messages` and `tools` - the session's system
     /// prompt and tool definitions - without waiting for it, so both are done while the user
     /// types: on Qwen4 the prompt and six tools are 1,090 tokens, 1.4 s of the first request.
