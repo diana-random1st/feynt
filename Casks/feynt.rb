@@ -1,6 +1,6 @@
 cask "feynt" do
-  version "0.11.3"
-  sha256 "0a750477d3dfe596003589536542de57953017648f52f0ad60ccac7632df39ab"
+  version "0.11.4"
+  sha256 "c6b42720e29d3f6edc39a621ae55b170df9f46cf7d41c2cb1037b5fba68dc27c"
 
   url "https://github.com/diana-random1st/feynt/releases/download/v#{version}/Feynt-#{version}.dmg"
   name "Feynt"
