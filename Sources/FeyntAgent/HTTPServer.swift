@@ -1,23 +1,23 @@
 import Foundation
 import Network
 
-struct HTTPRequest {
-    let method: String
-    let path: String
-    let headers: [String: String]
-    let body: Data
+package struct HTTPRequest {
+    package let method: String
+    package let path: String
+    package let headers: [String: String]
+    package let body: Data
 }
 
 /// Writes one response per connection. Either a complete body or an SSE stream; both end by
 /// closing the socket, so no chunked transfer encoding is needed.
-final class HTTPResponder: @unchecked Sendable {
+package final class HTTPResponder: @unchecked Sendable {
     private let connection: NWConnection
     private let lock = NSLock()
     private var closed = false
     private var peerHandler: (() -> Void)?
     private var peerGone = false
 
-    init(connection: NWConnection) {
+    package init(connection: NWConnection) {
         self.connection = connection
     }
 
@@ -27,7 +27,7 @@ final class HTTPResponder: @unchecked Sendable {
     /// interrupted in pi - left the generation running to its token budget with the GPU
     /// held and every other request queued behind it. A handler set after the client has
     /// already gone runs at once, so a route cannot miss a disconnect by setting it late.
-    var onPeerClosed: (() -> Void)? {
+    package var onPeerClosed: (() -> Void)? {
         get { lock.withLock { peerHandler } }
         set {
             let runNow: Bool = lock.withLock {
@@ -41,7 +41,7 @@ final class HTTPResponder: @unchecked Sendable {
     /// The server's read side reports end-of-stream here. Our own `finish()` marks the
     /// response closed before it cancels the connection, so that cancellation is not
     /// mistaken for the client leaving.
-    func peerClosed() {
+    package func peerClosed() {
         let handler: (() -> Void)? = lock.withLock {
             guard !closed, !peerGone else { return nil }
             peerGone = true
@@ -50,11 +50,11 @@ final class HTTPResponder: @unchecked Sendable {
         guard let handler else { return }
         // A cancelled generation leaves no other trace; this line tells it apart from one
         // that ended on its own.
-        AppLog.write("client closed the connection before the reply was finished; stopping it")
+        HTTPServer.log("client closed the connection before the reply was finished; stopping it")
         handler()
     }
 
-    func send(status: Int, contentType: String, body: Data, headers: [String: String] = [:]) {
+    package func send(status: Int, contentType: String, body: Data, headers: [String: String] = [:]) {
         var head = "HTTP/1.1 \(status) \(Self.reason(status))\r\n"
         head += "Content-Type: \(contentType)\r\n"
         for (name, value) in headers.sorted(by: { $0.key < $1.key }) { head += "\(name): \(value)\r\n" }
@@ -65,12 +65,12 @@ final class HTTPResponder: @unchecked Sendable {
         write(payload, then: { self.finish() })
     }
 
-    func sendJSON(status: Int, object: [String: Any]) {
+    package func sendJSON(status: Int, object: [String: Any]) {
         let body = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
         send(status: status, contentType: "application/json", body: body)
     }
 
-    func beginEventStream() {
+    package func beginEventStream() {
         let head = "HTTP/1.1 200 OK\r\n"
             + "Content-Type: text/event-stream\r\n"
             + "Cache-Control: no-cache\r\n"
@@ -78,13 +78,13 @@ final class HTTPResponder: @unchecked Sendable {
         write(Data(head.utf8), then: nil)
     }
 
-    func writeEvent(_ text: String) {
+    package func writeEvent(_ text: String) {
         write(Data(text.utf8), then: nil)
     }
 
     /// Half-closes the send side and only then cancels. A bare `cancel()` drops writes still
     /// queued on the connection, which silently truncated SSE responses.
-    func finish() {
+    package func finish() {
         let wasClosed: Bool = lock.withLock {
             defer { closed = true }
             return closed
@@ -124,8 +124,10 @@ final class HTTPResponder: @unchecked Sendable {
 ///
 /// Hand-rolled rather than pulled from a package: the app ships as a drag-and-drop bundle and
 /// an embedded loopback endpoint does not justify a third-party dependency.
-final class HTTPServer {
-    typealias Handler = (HTTPRequest, HTTPResponder) -> Void
+package final class HTTPServer {
+    /// Where the server's own events go: the app points it at its log, the CLI leaves it quiet.
+    package nonisolated(unsafe) static var log: (String) -> Void = { _ in }
+    package typealias Handler = (HTTPRequest, HTTPResponder) -> Void
 
     private let queue = DispatchQueue(label: "feynt.http", qos: .userInitiated)
     private var listener: NWListener?
@@ -134,14 +136,14 @@ final class HTTPServer {
     /// Requests larger than this are refused; a chat prompt never approaches it.
     private let maxBodyBytes = 8 * 1024 * 1024
 
-    init(handler: @escaping Handler) {
+    package init(handler: @escaping Handler) {
         self.handler = handler
     }
 
-    var isRunning: Bool { listener != nil }
-    var listeningPort: UInt16? { listener?.port?.rawValue }
+    package var isRunning: Bool { listener != nil }
+    package var listeningPort: UInt16? { listener?.port?.rawValue }
 
-    func start(port: UInt16) throws {
+    package func start(port: UInt16) throws {
         stop()
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             throw NSError(
@@ -161,7 +163,7 @@ final class HTTPServer {
         self.listener = listener
     }
 
-    func stop() {
+    package func stop() {
         listener?.cancel()
         listener = nil
     }
@@ -213,7 +215,7 @@ final class HTTPServer {
     }
 
     /// Returns nil while the request is still incomplete.
-    static func parse(_ buffer: Data) -> HTTPRequest? {
+    package static func parse(_ buffer: Data) -> HTTPRequest? {
         let separator = Data("\r\n\r\n".utf8)
         guard let range = buffer.range(of: separator) else { return nil }
         let headerData = buffer[buffer.startIndex ..< range.lowerBound]

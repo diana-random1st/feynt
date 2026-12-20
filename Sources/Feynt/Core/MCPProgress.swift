@@ -1,4 +1,5 @@
 import Foundation
+import FeyntAgent
 
 /// MCP progress notifications for a long `tools/call`, written onto the request's own SSE
 /// response before the result.

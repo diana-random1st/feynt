@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Feynt
+@testable import FeyntAgent
 
 @Suite struct GenerationWireTests {
     @Test func reasoningAndAnswerSurviveEveryTwoChunkSplit() {

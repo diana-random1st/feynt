@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Feynt
+@testable import FeyntAgent
 
 // The MCP client against real servers: a Python script on stdio and Feynt's own HTTP server
 // answering as a Streamable HTTP endpoint. Test names carry the spec's acceptance ids

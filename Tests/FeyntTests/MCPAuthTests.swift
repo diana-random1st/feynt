@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import Feynt
+@testable import FeyntAgent
 
 // OAuth against a fake MCP server and authorization server on one loopback port. The
 // "browser" is URLSession: it follows the authorization endpoint's redirect to Feynt's

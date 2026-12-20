@@ -1,6 +1,7 @@
 import Foundation
 import MLXLMCommon
 import SwiftUI
+import FeyntAgent
 
 /// Cumulative counters served at `/metrics` — the same numbers the tray shows.
 struct APIMetrics: Sendable, Equatable {

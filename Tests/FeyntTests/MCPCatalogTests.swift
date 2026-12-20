@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Feynt
+@testable import FeyntAgent
 
 // The catalog: the MCP Registry filtered to vendors' own servers, and adding one to
 // mcp.json without touching the rest of the file. Acceptance ids from feat.feynt.mcp-catalog

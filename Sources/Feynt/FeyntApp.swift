@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import FeyntAgent
 
 extension Notification.Name {
     static let feyntShowFirstRunWindow = Notification.Name("feynt.showFirstRunWindow")
@@ -90,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Paths.ensureDirectory(Paths.logDirectory)
         Paths.ensureDirectory(Paths.modelsRoot)
         AppLog.write("app launched")
+        HTTPServer.log = AppLog.write
         // Without this an uncaught Objective-C exception unwinds silently in a release
         // build: no crash report, no log line, just a window that is gone.
         NSSetUncaughtExceptionHandler { exception in

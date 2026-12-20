@@ -2,21 +2,21 @@ import Foundation
 
 /// One entry of `mcp.json`, in Claude Desktop's shape: `command`/`args`/`env` for a stdio
 /// server, `url`/`headers` for a Streamable HTTP one.
-struct MCPServerConfig: Sendable, Equatable {
-    enum Transport: Sendable, Equatable {
+package struct MCPServerConfig: Sendable, Equatable {
+    package enum Transport: Sendable, Equatable {
         case stdio(command: String, arguments: [String], environment: [String: String])
         case http(url: URL, headers: [String: String])
     }
 
-    let name: String
+    package let name: String
     /// nil when the entry could not be read; `problem` then says why.
-    let transport: Transport?
-    let problem: String?
-    let disabled: Bool
+    package let transport: Transport?
+    package let problem: String?
+    package let disabled: Bool
     /// Offered to the agents Feynt answers over MCP and A2A, whose calls nobody approves.
-    let trusted: Bool
+    package let trusted: Bool
 
-    var kind: String {
+    package var kind: String {
         switch transport {
         case .stdio: return "stdio"
         case .http: return "HTTP"
@@ -26,7 +26,7 @@ struct MCPServerConfig: Sendable, Equatable {
 
     /// The values that must never reach the log: tokens live in `env` and `headers`, and
     /// some servers take a key in the URL's query.
-    var secrets: [String] {
+    package var secrets: [String] {
         switch transport {
         case .stdio(_, _, let environment): return Array(environment.values)
         case .http(let url, let headers):
@@ -37,23 +37,23 @@ struct MCPServerConfig: Sendable, Equatable {
     }
 }
 
-enum MCPConfig {
-    static var defaultURL: URL {
+package enum MCPConfig {
+    package static var defaultURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Feynt", isDirectory: true)
             .appendingPathComponent("mcp.json")
     }
 
-    static let emptyFile = "{\n  \"mcpServers\": {}\n}\n"
+    package static let emptyFile = "{\n  \"mcpServers\": {}\n}\n"
 
-    struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
+    package struct Failure: LocalizedError {
+        package let message: String
+        package var errorDescription: String? { message }
     }
 
     /// The servers in `url`, in the order the file lists them. No file means no servers; a
     /// file that cannot be read or parsed throws, and the caller falls back to none.
-    static func load(_ url: URL) throws -> [MCPServerConfig] {
+    package static func load(_ url: URL) throws -> [MCPServerConfig] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let data: Data
         do { data = try Data(contentsOf: url) } catch {
@@ -62,7 +62,7 @@ enum MCPConfig {
         return try parse(data)
     }
 
-    static func parse(_ data: Data) throws -> [MCPServerConfig] {
+    package static func parse(_ data: Data) throws -> [MCPServerConfig] {
         let root: Any
         do { root = try JSONSerialization.jsonObject(with: data) } catch {
             throw Failure(message: "mcp.json is not valid JSON: \(Self.reason(error))")
@@ -140,7 +140,7 @@ enum MCPConfig {
     /// was: the order and indentation are the user's. `data` nil or blank starts from an
     /// empty file. A name already taken gets `-2`, `-3`... Throws on a file that is not
     /// valid JSON or not UTF-8, which is then left alone.
-    static func adding(
+    package static func adding(
         _ name: String, url: URL, headers: [String] = [], to data: Data?
     ) throws -> (data: Data, name: String) {
         var text = ""
@@ -267,7 +267,7 @@ enum MCPConfig {
 
     /// The keys of the `mcpServers` object in file order. Called only on JSON that has
     /// already parsed, so it tracks strings and nesting and nothing else.
-    static func serverOrder(_ data: Data) -> [String] {
+    package static func serverOrder(_ data: Data) -> [String] {
         let bytes = [UInt8](data)
         // One frame per open container: the last key read in it, and whether the next
         // string in it is a key.
@@ -303,10 +303,10 @@ enum MCPConfig {
     }
 }
 
-enum MCPNaming {
+package enum MCPNaming {
     /// `<server>__<tool>`, as the model sees it: characters outside `[A-Za-z0-9_-]` become
     /// `_` and the name stops at 64, the limit OpenAI-shaped tool names share.
-    static func toolName(server: String, tool: String) -> String {
+    package static func toolName(server: String, tool: String) -> String {
         let cleaned = (server + "__" + tool).unicodeScalars.map { scalar -> Character in
             let allowed = scalar.isASCII
                 && (CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-")
@@ -319,14 +319,14 @@ enum MCPNaming {
 /// Replaces the values from a server's `env` and `headers` in text bound for the log or for
 /// the model. A value shorter than four characters - `1`, `on` - is left alone: masking it
 /// would garble every line without hiding a secret.
-struct MCPRedactor: Sendable {
+package struct MCPRedactor: Sendable {
     private let secrets: [String]
 
-    init(_ secrets: [String]) {
+    package init(_ secrets: [String]) {
         self.secrets = secrets.filter { $0.count >= 4 }.sorted { $0.count > $1.count }
     }
 
-    func callAsFunction(_ text: String) -> String {
+    package func callAsFunction(_ text: String) -> String {
         secrets.reduce(text) { $0.replacingOccurrences(of: $1, with: "•••") }
     }
 }

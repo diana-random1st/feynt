@@ -1,5 +1,6 @@
 import Foundation
 @testable import Feynt
+@testable import FeyntAgent
 
 /// A loopback HTTP server for tests, on Feynt's own HTTPServer: `route` answers each
 /// request, and every request is recorded.

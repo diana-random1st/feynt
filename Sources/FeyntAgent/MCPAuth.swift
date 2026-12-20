@@ -12,27 +12,29 @@ import Security
 // HTTP status, never a request or response body that could carry one.
 
 /// What Feynt keeps for one server, in the Keychain under the server's URL.
-struct MCPAuthRecord: Codable, Sendable, Equatable {
-    var tokenEndpoint: URL
-    var resource: String
-    var clientID: String
-    var clientSecret: String?
-    var accessToken: String
-    var refreshToken: String?
-    var expiresAt: Date?
+package struct MCPAuthRecord: Codable, Sendable, Equatable {
+    package var tokenEndpoint: URL
+    package var resource: String
+    package var clientID: String
+    package var clientSecret: String?
+    package var accessToken: String
+    package var refreshToken: String?
+    package var expiresAt: Date?
 }
 
-protocol MCPCredentialStore: Sendable {
+package protocol MCPCredentialStore: Sendable {
     func load(_ server: String) -> MCPAuthRecord?
     func save(_ record: MCPAuthRecord, for server: String) throws
     func delete(_ server: String)
 }
 
 /// Generic passwords in the login Keychain: service "Feynt MCP", account = server URL.
-struct KeychainCredentialStore: MCPCredentialStore {
-    var service = "Feynt MCP"
+package struct KeychainCredentialStore: MCPCredentialStore {
+    package var service = "Feynt MCP"
 
-    func load(_ server: String) -> MCPAuthRecord? {
+    package init(service: String = "Feynt MCP") { self.service = service }
+
+    package func load(_ server: String) -> MCPAuthRecord? {
         var query = base(server)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -42,7 +44,7 @@ struct KeychainCredentialStore: MCPCredentialStore {
         return try? JSONDecoder().decode(MCPAuthRecord.self, from: data)
     }
 
-    func save(_ record: MCPAuthRecord, for server: String) throws {
+    package func save(_ record: MCPAuthRecord, for server: String) throws {
         let data = try JSONEncoder().encode(record)
         let update = [kSecValueData as String: data] as CFDictionary
         var status = SecItemUpdate(base(server) as CFDictionary, update)
@@ -58,7 +60,7 @@ struct KeychainCredentialStore: MCPCredentialStore {
         }
     }
 
-    func delete(_ server: String) {
+    package func delete(_ server: String) {
         SecItemDelete(base(server) as CFDictionary)
     }
 
@@ -72,31 +74,31 @@ struct KeychainCredentialStore: MCPCredentialStore {
 }
 
 /// Where and how a server's authorization server signs Feynt in.
-struct MCPAuthMetadata: Sendable, Equatable {
-    let authorizationEndpoint: URL
-    let tokenEndpoint: URL
-    let registrationEndpoint: URL?
-    let scopes: [String]
+package struct MCPAuthMetadata: Sendable, Equatable {
+    package let authorizationEndpoint: URL
+    package let tokenEndpoint: URL
+    package let registrationEndpoint: URL?
+    package let scopes: [String]
     /// The server may take a public client, one without a secret.
-    let acceptsPublicClient: Bool
+    package let acceptsPublicClient: Bool
     /// The `resource` every authorization and token request names: the server's canonical
     /// URL, or the less specific one its metadata names.
-    let resource: String
+    package let resource: String
 }
 
-enum MCPAuth {
-    static let signInTimeout = 300
+package enum MCPAuth {
+    package static let signInTimeout = 300
 
     // MARK: - Discovery
 
     /// The session OAuth requests use: nothing on disk, no cookies kept between requests.
-    static let session = URLSession(configuration: .ephemeral)
+    package static let session = URLSession(configuration: .ephemeral)
 
     /// The authorization server behind `server`, from its 401's WWW-Authenticate header,
     /// its protected resource metadata and its authorization server metadata. Without a
     /// challenge from an earlier request - after a restart, a reload or a sign-out - it asks
     /// the server for a fresh one.
-    static func discover(server: URL, challenge: String?, session: URLSession = session) async throws
+    package static func discover(server: URL, challenge: String?, session: URLSession = session) async throws
         -> MCPAuthMetadata
     {
         // Plain http only for a server on this machine, and then only to this machine: a
@@ -205,7 +207,7 @@ enum MCPAuth {
 
     /// The server's URL as the `resource` of its tokens and the account of its Keychain
     /// record: no query, which may hold an API key, and no fragment.
-    static func canonicalResource(_ server: URL) -> String? {
+    package static func canonicalResource(_ server: URL) -> String? {
         guard var components = URLComponents(url: server, resolvingAgainstBaseURL: false),
             components.host?.isEmpty == false
         else { return nil }
@@ -220,13 +222,13 @@ enum MCPAuth {
     }
 
     /// The Keychain account of `server`'s sign-in.
-    static func account(_ server: URL) -> String {
+    package static func account(_ server: URL) -> String {
         canonicalResource(server) ?? server.absoluteString
     }
 
     /// `url` when it is https, or plain http to this machine when `local` - the server
     /// itself is on this machine. nil for any other scheme or host.
-    static func secure(_ url: URL, local: Bool) -> URL? {
+    package static func secure(_ url: URL, local: Bool) -> URL? {
         guard let host = url.host, !host.isEmpty else { return nil }
         switch url.scheme?.lowercased() {
         case "https": return url
@@ -235,7 +237,7 @@ enum MCPAuth {
         }
     }
 
-    static func isLoopback(_ url: URL) -> Bool {
+    package static func isLoopback(_ url: URL) -> Bool {
         ["127.0.0.1", "localhost", "::1", "[::1]"].contains(url.host?.lowercased() ?? "")
     }
 
@@ -301,7 +303,7 @@ enum MCPAuth {
     /// code on a loopback redirect and exchange it. Returns the record to keep; the caller
     /// stores it only if the sign-in still stands - the user may have signed out meanwhile.
     /// Only Settings calls this - a request never starts a sign-in.
-    static func signIn(
+    package static func signIn(
         metadata: MCPAuthMetadata, openBrowser: @escaping @Sendable (URL) -> Void,
         timeout: Int = signInTimeout, session: URLSession = session
     ) async throws -> MCPAuthRecord {
@@ -357,7 +359,7 @@ enum MCPAuth {
 
     /// A new access token from the refresh token; the server may also rotate the refresh
     /// token. Throws `MCPAuthRejected` when the authorization server refuses the grant.
-    static func refresh(_ record: MCPAuthRecord, session: URLSession = session) async throws -> MCPAuthRecord {
+    package static func refresh(_ record: MCPAuthRecord, session: URLSession = session) async throws -> MCPAuthRecord {
         guard let refreshToken = record.refreshToken else { throw MCPAuthRejected(message: "no refresh token") }
         var form = [
             "grant_type": "refresh_token", "refresh_token": refreshToken, "client_id": record.clientID,
@@ -459,14 +461,14 @@ enum MCPAuth {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    static func parameter(_ name: String, in challenge: String) -> String? {
+    package static func parameter(_ name: String, in challenge: String) -> String? {
         parameters(challenge)[name.lowercased()]
     }
 
     /// The auth-params of a WWW-Authenticate header, names lowercased (RFC 9110 11.2): a
     /// `name=token` or `name="quoted"` list after the scheme. A name inside a quoted value -
     /// `scope=` in a resource_metadata URL's query - is not a parameter. First one wins.
-    static func parameters(_ challenge: String) -> [String: String] {
+    package static func parameters(_ challenge: String) -> [String: String] {
         let characters = Array(challenge)
         var result: [String: String] = [:]
         var index = 0
@@ -515,7 +517,7 @@ enum MCPAuth {
     }
 
     /// `count` random bytes as base64url, from the system's secure generator.
-    static func random(_ count: Int) throws -> String {
+    package static func random(_ count: Int) throws -> String {
         var bytes = [UInt8](repeating: 0, count: count)
         guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
             throw MCPError.invalid("the system's random generator failed")
@@ -524,7 +526,7 @@ enum MCPAuth {
     }
 
     /// A port the system says is free right now, for the loopback listener.
-    static func freePort() -> UInt16? {
+    package static func freePort() -> UInt16? {
         let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard socket >= 0 else { return nil }
         defer { close(socket) }
@@ -550,9 +552,9 @@ enum MCPAuth {
         private var result: Result<String, Error>?
         private var continuation: CheckedContinuation<String, Error>?
 
-        init(expectedState: String) { self.expectedState = expectedState }
+        package init(expectedState: String) { self.expectedState = expectedState }
 
-        func handle(_ request: HTTPRequest) -> (status: Int, html: String) {
+        package func handle(_ request: HTTPRequest) -> (status: Int, html: String) {
             let route = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
             guard route == "/callback" else { return (404, "<p>Not found.</p>") }
             let items = URLComponents(string: "http://127.0.0.1\(request.path)")?.queryItems ?? []
@@ -575,7 +577,7 @@ enum MCPAuth {
             return (400, "<p>The sign-in did not complete. Feynt's Settings show why.</p>")
         }
 
-        func wait(seconds: Int) async throws -> String {
+        package func wait(seconds: Int) async throws -> String {
             let timer = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(seconds))
                 guard !Task.isCancelled else { return }
@@ -609,18 +611,18 @@ enum MCPAuth {
 }
 
 /// The token endpoint refused the grant or the client (HTTP 400 or 401): the sign-in is gone.
-struct MCPAuthRejected: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
+package struct MCPAuthRejected: LocalizedError {
+    package let message: String
+    package var errorDescription: String? { message }
 }
 
 /// Token and registration requests carry codes, verifiers, refresh tokens and secrets, so
 /// they never follow a redirect - a 307 would send the body on. Discovery follows one only
 /// to another https URL, or from this machine to this machine.
 private final class RedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
-    static let shared = RedirectPolicy()
+    package static let shared = RedirectPolicy()
 
-    func urlSession(
+    package func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
@@ -637,8 +639,8 @@ private final class RedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
 /// Requests run in parallel, and a public client's refresh token is rotated on every use:
 /// two refreshes from the same token would see the second one refused and the sign-in lost.
 /// So one refresh runs at a time and every request that needs it waits for that one.
-actor MCPTokenProvider {
-    static let refreshMargin: TimeInterval = 60
+package actor MCPTokenProvider {
+    package static let refreshMargin: TimeInterval = 60
 
     private let server: String
     private let store: any MCPCredentialStore
@@ -646,7 +648,7 @@ actor MCPTokenProvider {
     private let onLost: @Sendable () -> Void
     private var renewal: Task<Result<MCPAuthRecord, Error>, Never>?
 
-    init(
+    package init(
         server: String, store: any MCPCredentialStore, session: URLSession = MCPAuth.session,
         onLost: @escaping @Sendable () -> Void
     ) {
@@ -657,7 +659,7 @@ actor MCPTokenProvider {
     }
 
     /// `Bearer <token>`, or nil when the server has no sign-in.
-    func authorization() async -> String? {
+    package func authorization() async -> String? {
         guard let record = store.load(server) else { return nil }
         guard let expiry = record.expiresAt, expiry.timeIntervalSinceNow < Self.refreshMargin,
             record.refreshToken != nil
@@ -673,7 +675,7 @@ actor MCPTokenProvider {
     /// stored token, which another request may already have renewed. False: no sign-in is
     /// left. Throws when the refresh failed for a passing reason - the network, a 5xx - and
     /// the sign-in is kept.
-    func rejected(sent: String?) async throws -> Bool {
+    package func rejected(sent: String?) async throws -> Bool {
         guard let record = store.load(server) else { return false }
         if sent != Self.header(record) { return true }
         switch await renew(record) {
@@ -719,7 +721,7 @@ actor MCPTokenProvider {
 }
 
 extension Data {
-    var base64URL: String {
+    package var base64URL: String {
         base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
     }

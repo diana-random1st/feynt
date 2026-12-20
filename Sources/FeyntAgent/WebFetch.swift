@@ -7,16 +7,16 @@ import Foundation
 /// the user's machine, so without a check that is a request from inside their network on a
 /// stranger's behalf. Every address a name resolves to is checked before the request and
 /// again for every redirect, and only http(s) to public addresses goes through.
-enum WebFetch {
-    static let maxBytes = 2_000_000
-    static let timeout: TimeInterval = 20
+package enum WebFetch {
+    package static let maxBytes = 2_000_000
+    package static let timeout: TimeInterval = 20
 
-    struct Refusal: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
+    package struct Refusal: LocalizedError {
+        package let message: String
+        package var errorDescription: String? { message }
     }
 
-    static func fetch(_ raw: String) async throws -> String {
+    package static func fetch(_ raw: String) async throws -> String {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespaces)),
             let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
             url.host != nil
@@ -58,9 +58,9 @@ enum WebFetch {
     private final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         private let lock = NSLock()
         private var stored: Refusal?
-        var refusal: Refusal? { lock.withLock { stored } }
+        package var refusal: Refusal? { lock.withLock { stored } }
 
-        func urlSession(
+        package func urlSession(
             _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest
         ) async -> URLRequest? {
@@ -84,7 +84,7 @@ enum WebFetch {
 
     // MARK: - Address checks
 
-    static func ensurePublic(_ url: URL) throws {
+    package static func ensurePublic(_ url: URL) throws {
         guard let host = url.host?.lowercased() else { throw Refusal(message: "URL has no host") }
         if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local")
             || host.hasSuffix(".internal")
@@ -121,7 +121,7 @@ enum WebFetch {
 
     /// Public unicast only: no loopback, private, link-local, carrier-grade NAT, multicast or
     /// unspecified addresses, in either family, IPv4-mapped IPv6 included.
-    static func isPublic(_ address: String) -> Bool {
+    package static func isPublic(_ address: String) -> Bool {
         var v4 = in_addr()
         if inet_pton(AF_INET, address, &v4) == 1 {
             let b = withUnsafeBytes(of: v4.s_addr) { Array($0) }
@@ -159,7 +159,7 @@ enum WebFetch {
     /// Enough to give a model the words on a page: scripts, styles and tags out, entities
     /// decoded, whitespace folded. Not a renderer - layout and links are lost, which for
     /// "what does this page say" is the right trade.
-    static func htmlToText(_ html: String) -> String {
+    package static func htmlToText(_ html: String) -> String {
         var text = html
         for pattern in ["(?is)<script\\b.*?</script>", "(?is)<style\\b.*?</style>",
                         "(?is)<noscript\\b.*?</noscript>", "(?s)<!--.*?-->"]

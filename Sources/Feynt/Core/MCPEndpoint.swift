@@ -1,5 +1,6 @@
 import Foundation
 import MLXLMCommon
+import FeyntAgent
 
 /// Feynt as an MCP server: the local model, and the models on disk, as tools any MCP host
 /// can call - Claude Code, Codex, an IDE.

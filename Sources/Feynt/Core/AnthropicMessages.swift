@@ -1,4 +1,5 @@
 import Foundation
+import FeyntAgent
 
 // @s5d:component comp.anthropic-messages-api
 /// Anthropic's Messages API (`POST /v1/messages`) on the engine behind the OpenAI route, so

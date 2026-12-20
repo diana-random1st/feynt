@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Feynt
+@testable import FeyntAgent
 
 private func call(_ name: String, _ arguments: String) -> EngineToolCall {
     EngineToolCall(id: UUID().uuidString, name: name, argumentsJSON: arguments)

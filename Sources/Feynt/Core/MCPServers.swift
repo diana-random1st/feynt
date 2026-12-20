@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import FeyntAgent
 
 /// The MCP servers listed in `mcp.json`: their state for Settings, and the tools a request
 /// may offer.

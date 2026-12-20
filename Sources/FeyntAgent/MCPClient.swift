@@ -7,18 +7,18 @@ import Foundation
 
 /// A parsed JSON-RPC message. JSONSerialization's output is never mutated after parsing,
 /// so passing it between actors is safe.
-struct MCPMessage: @unchecked Sendable {
-    let object: [String: Any]
+package struct MCPMessage: @unchecked Sendable {
+    package let object: [String: Any]
 }
 
 /// A tool as a server lists it.
-struct MCPToolInfo: Sendable {
-    let name: String
-    let description: String
-    let inputSchema: [String: any Sendable]
+package struct MCPToolInfo: Sendable {
+    package let name: String
+    package let description: String
+    package let inputSchema: [String: any Sendable]
 }
 
-enum MCPError: LocalizedError {
+package enum MCPError: LocalizedError {
     case timeout(String, Int)
     case closed(String)
     case rpc(Int, String)
@@ -30,7 +30,7 @@ enum MCPError: LocalizedError {
     /// An error already worded and redacted for the model and the log.
     case failed(String)
 
-    var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .timeout(let method, let seconds): return "no answer to \(method) within \(seconds) s"
         case .closed(let reason): return "the server is gone (\(reason))"
@@ -47,7 +47,7 @@ enum MCPError: LocalizedError {
 
 /// How messages travel. Every message the server sends reaches `onMessage`; the client
 /// matches responses to requests by id.
-protocol MCPTransport: AnyObject, Sendable {
+package protocol MCPTransport: AnyObject, Sendable {
     func start(
         onMessage: @escaping @Sendable (MCPMessage) -> Void,
         onClose: @escaping @Sendable (String) -> Void) throws
@@ -61,7 +61,7 @@ protocol MCPTransport: AnyObject, Sendable {
 // MARK: - stdio
 
 /// A server run as a child process, one JSON-RPC message per line on stdin and stdout.
-final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
+package final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
     private let process = Process()
     private let stdin = Pipe()
     private let stdout = Pipe()
@@ -71,7 +71,7 @@ final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
     private var outBuffer = Data()
     private var errBuffer = Data()
 
-    init(
+    package init(
         command: String, arguments: [String], environment: [String: String],
         log: @escaping @Sendable (String) -> Void
     ) throws {
@@ -89,7 +89,7 @@ final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
         self.log = log
     }
 
-    func start(
+    package func start(
         onMessage: @escaping @Sendable (MCPMessage) -> Void,
         onClose: @escaping @Sendable (String) -> Void
     ) throws {
@@ -133,13 +133,13 @@ final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
         }
     }
 
-    func send(_ message: MCPMessage) async throws {
+    package func send(_ message: MCPMessage) async throws {
         var data = try JSONSerialization.data(withJSONObject: message.object)
         data.append(0x0A)
         try lock.withLock { try stdin.fileHandleForWriting.write(contentsOf: data) }
     }
 
-    func close() {
+    package func close() {
         stdout.fileHandleForReading.readabilityHandler = nil
         stderr.fileHandleForReading.readabilityHandler = nil
         try? stdin.fileHandleForWriting.close()
@@ -166,7 +166,7 @@ final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
     /// A GUI app starts with a bare PATH, and `npx`, `uvx` and `node` live in Homebrew's
     /// prefix or the user's own bin folders. These are added after whatever PATH there is;
     /// the entry's own `env` comes last and wins.
-    static func environment(adding extra: [String: String]) -> [String: String] {
+    package static func environment(adding extra: [String: String]) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var parts = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
@@ -181,7 +181,7 @@ final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
         return environment
     }
 
-    static func resolve(_ command: String, path: String) -> URL? {
+    package static func resolve(_ command: String, path: String) -> URL? {
         let fileManager = FileManager.default
         if command.contains("/") {
             let expanded = (command as NSString).expandingTildeInPath
@@ -199,7 +199,7 @@ final class MCPStdioTransport: MCPTransport, @unchecked Sendable {
 
 /// A server behind one URL: each message is a POST, answered with JSON or with an SSE
 /// stream that carries the response.
-final class MCPHTTPTransport: MCPTransport, @unchecked Sendable {
+package final class MCPHTTPTransport: MCPTransport, @unchecked Sendable {
     private let url: URL
     private let headers: [String: String]
     /// The sign-in's token, unless mcp.json gives an Authorization header of its own.
@@ -212,21 +212,21 @@ final class MCPHTTPTransport: MCPTransport, @unchecked Sendable {
     private var lastAuthorization: String?
     private var onMessage: (@Sendable (MCPMessage) -> Void)?
 
-    init(url: URL, headers: [String: String], auth: MCPTokenProvider? = nil) {
+    package init(url: URL, headers: [String: String], auth: MCPTokenProvider? = nil) {
         self.url = url
         self.headers = headers
         let ownHeader = headers.keys.contains { $0.lowercased() == "authorization" }
         self.auth = ownHeader ? nil : auth
     }
 
-    func start(
+    package func start(
         onMessage: @escaping @Sendable (MCPMessage) -> Void,
         onClose: @escaping @Sendable (String) -> Void
     ) throws {
         lock.withLock { self.onMessage = onMessage }
     }
 
-    func send(_ message: MCPMessage) async throws {
+    package func send(_ message: MCPMessage) async throws {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 130
@@ -301,7 +301,7 @@ final class MCPHTTPTransport: MCPTransport, @unchecked Sendable {
         }
     }
 
-    func close() {
+    package func close() {
         let id: String? = lock.withLock {
             onMessage = nil
             return sessionID
@@ -356,11 +356,11 @@ final class MCPHTTPTransport: MCPTransport, @unchecked Sendable {
 // MARK: - Client
 
 /// One connected server.
-actor MCPClient {
-    static let protocolVersion = "2025-06-18"
-    static let callTimeout = 120
+package actor MCPClient {
+    package static let protocolVersion = "2025-06-18"
+    package static let callTimeout = 120
 
-    let name: String
+    package let name: String
     private let transport: any MCPTransport
     private let redact: MCPRedactor
     private let log: @Sendable (String) -> Void
@@ -370,7 +370,7 @@ actor MCPClient {
     private var closedReason: String?
     private var onClose: (@Sendable (String) -> Void)?
 
-    init(
+    package init(
         name: String, transport: any MCPTransport, redact: MCPRedactor,
         log: @escaping @Sendable (String) -> Void
     ) {
@@ -382,7 +382,7 @@ actor MCPClient {
 
     /// initialize, initialized and tools/list, all within `timeout`. `onClose` runs once if
     /// the server goes away afterwards.
-    func connect(
+    package func connect(
         timeout seconds: Int, version: String, onClose: @escaping @Sendable (String) -> Void
     ) async throws -> [MCPToolInfo] {
         self.onClose = onClose
@@ -429,7 +429,7 @@ actor MCPClient {
 
     /// Runs one tool. A tool's own failure (`isError`) is a result; a protocol failure, a
     /// lost server or a timeout throws, worded for the model.
-    func call(tool: String, argumentsJSON: String) async throws -> (text: String, isError: Bool) {
+    package func call(tool: String, argumentsJSON: String) async throws -> (text: String, isError: Bool) {
         let trimmed = argumentsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsed = trimmed.isEmpty ? [:] : try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))
         guard let arguments = parsed as? [String: Any] else {
@@ -448,7 +448,7 @@ actor MCPClient {
     }
 
     /// The text parts joined by newlines, every other part as `[its type]`.
-    static func text(of result: [String: Any]) -> String {
+    package static func text(of result: [String: Any]) -> String {
         let parts = (result["content"] as? [[String: Any]] ?? []).map { part -> String in
             let type = part["type"] as? String ?? "unknown"
             return type == "text" ? part["text"] as? String ?? "" : "[\(type)]"
@@ -463,7 +463,7 @@ actor MCPClient {
     }
 
     /// Ends the session at once; callable from anywhere, quitting included.
-    nonisolated func shutdown() {
+    package nonisolated func shutdown() {
         transport.close()
     }
 
