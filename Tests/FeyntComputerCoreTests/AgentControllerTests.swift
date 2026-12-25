@@ -75,7 +75,29 @@ final class AgentControllerTests: XCTestCase {
         session.reply("click #3\n")
         await waitUntil("stopped") { controller.phase == .idle }
         XCTAssertEqual(session.sent.count, 3, "a third identical batch with no effect ends the task")
-        XCTAssertEqual(ui.said.last, "I stopped: the same steps kept repeating without changing anything.")
+        XCTAssertEqual(ui.said.last, "I stopped: the same steps kept repeating without getting anywhere.")
+    }
+
+    /// Clicking "5" for ever changes the display every time, so the unchanged-screen check never saw it.
+    func testARepeatThatChangesTheScreenIsReportedAndStops() async {
+        await startTask()
+        for turn in 1...11 {
+            session.reply("click #3\n")
+            await waitUntil("message \(turn + 1)") { session.sent.count == turn + 1 }
+            XCTAssertEqual(session.sentTexts[turn].contains("exactly the same commands \(turn) times"), turn >= 3)
+        }
+        session.reply("click #3\n")
+        await waitUntil("stopped") { controller.phase == .idle }
+        XCTAssertEqual(session.sent.count, 12)
+    }
+
+    func testScrollingOnIsNotARepeat() async {
+        await startTask()
+        for turn in 1...14 {
+            session.reply("scroll down 5\n")
+            await waitUntil("message \(turn + 1)") { session.sent.count == turn + 1 }
+            XCTAssertFalse(session.sentTexts[turn].contains("exactly the same commands"))
+        }
     }
 
     func testAChangingScreenGetsNoProgressNote() async {

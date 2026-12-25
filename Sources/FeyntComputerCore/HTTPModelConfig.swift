@@ -90,6 +90,10 @@ public struct HTTPModelConfig: Sendable, Equatable {
     /// example fixes that. Empty = none.
     public var exampleUser = ""
     public var exampleReply = ""
+    /// OpenAI backend only: send the commands as tools (`ComputerTools`) and turn the model's tool calls
+    /// back into command lines. For models tuned to call tools, which otherwise wrap the command lines in
+    /// their tool-call markup. The system prompt must be `SystemPrompt.build(tools: true)`.
+    public var computerTools = false
 
     /// - Parameters:
     ///   - apiKeyHeader: nil = `APIKeyHeader.defaultHeader(for: baseURL)`.

@@ -205,7 +205,11 @@ public enum ActionParser {
 
         default:
             // Natural language slipped in ("Sure! Opening Safari."). Show it rather than fail.
+            // So can an answer that starts with a number ("48 × 29 = 1392").
             if first.text.first?.isLetter == true, line.contains(" ") || line.last.map({ ".!?".contains($0) }) == true {
+                return .prose(line)
+            }
+            if first.text.first?.isNumber == true, line.contains(" ") {
                 return .prose(line)
             }
             return .invalid(line: line, reason: "unknown command \"\(first.text)\"")

@@ -92,7 +92,8 @@ final class ComputerRunner {
     private func makeHost(baseURL: URL, vision: Bool, contextTokens: Int?) -> ComputerHost {
         let host = ComputerHost(settingsSuite: "com.random1st.feynt.computer-use", ui: surface) { _ in
             ComputerHost.openAISession(
-                baseURL: baseURL, model: "local", assistant: "Feynt", sendsImages: vision, contextTokens: contextTokens)
+                baseURL: baseURL, model: "local", assistant: "Feynt", sendsImages: vision, contextTokens: contextTokens,
+                tools: true)
         }
         host.onPhaseChange = { [weak self] phase in self?.phaseChanged(phase) }
         return host

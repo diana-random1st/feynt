@@ -65,7 +65,11 @@ public final class HTTPModelSession: ClaudeSessioning {
         var producer: Task<Void, Never>?
         var messageStarted = false
         var finished = false
+        /// Everything the agent loop was given: the model's text and a command line per tool call.
         var text = ""
+        /// Only the model's own text, without the lines made from tool calls.
+        var plainText = ""
+        var toolCalls: [HTTPToolCall] = []
         var usage = HTTPUsage()
         var stopReason: String?
         /// The features left out of the request (grows when the server rejects one mid-turn).
@@ -151,7 +155,7 @@ public final class HTTPModelSession: ClaudeSessioning {
         guard let turn = active else { return }
         active = nil
         cancelTasks(of: turn)
-        if !turn.text.isEmpty { history.append(.assistant(turn.text)) }
+        if !turn.text.isEmpty { history.append(Self.historyMessage(for: turn)) }
         var events: [ClaudeEvent] = []
         if turn.messageStarted { events.append(.messageStop) }
         events.append(.result(TurnResult(isError: false, subtype: "interrupted",
@@ -362,10 +366,17 @@ public final class HTTPModelSession: ClaudeSessioning {
         // A model that can't see images keeps the note in the history, not the screenshot.
         let blocks = disabled.contains(.images) ? HTTPModelHistory.withoutImages(next.blocks) : next.blocks
         history = HTTPModelHistory.appendingUser(blocks, to: history, compactOlderScreens: config.compactOlderScreens)
+        if config.computerTools, let collapsed = HTTPModelHistory.collapsingRepeats(history) {
+            history = collapsed
+        }
         history = HTTPModelHistory.trimmed(history, maxTurns: historyTurnLimit, targetTurns: historyTrimTarget)
         history = HTTPModelHistory.budgeted(history, budgetTokens: config.effectiveHistoryTokenBudget)
+        request(id: next.id, config: config, disabledFeatures: disabled)
+    }
 
-        let turn = ActiveTurn(id: next.id, config: config, disabledFeatures: disabled)
+    /// Sends the history as it stands and reads the reply as turn `id`.
+    private func request(id: UInt64, config: HTTPModelConfig, disabledFeatures disabled: Set<HTTPModelFeature>) {
+        let turn = ActiveTurn(id: id, config: config, disabledFeatures: disabled)
         active = turn
         let plan = HTTPModelRequestPlan(config: config, messages: history, disabledFeatures: disabled)
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: HTTPStreamEvent.self)
@@ -420,7 +431,21 @@ public final class HTTPModelSession: ClaudeSessioning {
                 outbox.append(.messageStart)
             }
             turn.text += text
+            turn.plainText += text
             outbox.append(.textDelta(text))
+        case let .toolCall(call):
+            if !turn.messageStarted {
+                turn.messageStarted = true
+                outbox.append(.messageStart)
+            }
+            // A line of its own, even right after text that did not end one.
+            let lead = turn.text.isEmpty || turn.text.hasSuffix("\n") ? "" : "\n"
+            let line = lead + ComputerTools.commandLine(name: call.name, arguments: call.arguments) + "\n"
+            turn.toolCalls.append(call)
+            turn.text += line
+            outbox.append(.textDelta(line))
+        case .toolCallFragment:
+            break // Assembled by the stream reader.
         case let .usage(usage):
             turn.usage.merge(usage)
         case let .stopReason(reason):
@@ -453,13 +478,23 @@ public final class HTTPModelSession: ClaudeSessioning {
     }
 
     private func complete(_ turn: ActiveTurn) {
+        // The model thought until its limit, or ended without a call. Feynt's own server answers greedily,
+        // so the same request would give nothing again: ask once more without the thinking.
+        if turn.text.isEmpty, turn.config.computerTools, let effort = turn.config.reasoningEffort, effort != "none" {
+            turn.finished = true
+            nextTurnID += 1
+            var config = turn.config
+            config.reasoningEffort = "none"
+            request(id: nextTurnID, config: config, disabledFeatures: turn.disabledFeatures)
+            return
+        }
         guard !turn.text.isEmpty else {
             fail(turn, error: HTTPModelFailure.emptyReply(stopReason: turn.stopReason))
             return
         }
         turn.finished = true
         active = nil
-        history.append(.assistant(ActionParser.withoutToolCallMarkup(turn.text)))
+        history.append(Self.historyMessage(for: turn))
         // A reply cut off by the output limit mid-line is not a complete message: its last line must not run
         // (`click #1` of `click #12`), so no `messageStop` (which would parse it) and a reason saying why.
         // (Ollama reports the limit as "length".)
@@ -484,9 +519,19 @@ public final class HTTPModelSession: ClaudeSessioning {
         modelLog.error("Turn failed (\(turn.config.providerName, privacy: .public), \(turn.config.model, privacy: .public)): \(Self.logDescription(error), privacy: .public)")
         // Keep roles alternating: partial output stays as the assistant's reply; with none, the next user
         // message merges into this one.
-        if !turn.text.isEmpty { history.append(.assistant(turn.text)) }
+        if !turn.text.isEmpty { history.append(Self.historyMessage(for: turn)) }
         outbox.append(contentsOf: failureEvents(message: message, durationMs: turn.durationMs, usage: turn.usage))
         startNextTurnIfIdle()
+    }
+
+    /// The reply as it goes into the history. With tool calls: the model's own text and the calls
+    /// themselves, which the next request sends back as `tool_calls` with a result each. Without: the
+    /// text, with any Qwen tool-call markup rewritten as the command lines it stood for.
+    private static func historyMessage(for turn: ActiveTurn) -> HTTPChatMessage {
+        guard !turn.toolCalls.isEmpty else { return .assistant(ActionParser.withoutToolCallMarkup(turn.text)) }
+        let text = turn.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HTTPChatMessage(role: .assistant,
+                               blocks: (text.isEmpty ? [] : [.text(text)]) + turn.toolCalls.map { .toolCall($0) })
     }
 
     private func failureEvents(message: String, durationMs: Int, usage: HTTPUsage) -> [ClaudeEvent] {

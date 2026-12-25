@@ -126,17 +126,27 @@ public final class ComputerHost {
     }
 
     /// A session on an OpenAI-compatible server, such as Feynt's own `/v1`: the computer-use
-    /// system prompt under the assistant's name, and the example exchange that keeps a model
-    /// in the command format.
+    /// system prompt under the assistant's name. With `tools`, the commands go to the model as
+    /// tools (for models tuned to call tools); without, the example exchange keeps the model in
+    /// the command format.
     public static func openAISession(
         baseURL: URL, model: String, assistant: String, sendsImages: Bool, contextTokens: Int? = nil,
-        customInstructions: String = ""
+        customInstructions: String = "", tools: Bool = false
     ) -> ClaudeSessioning {
         var config = HTTPModelConfig(
             backend: .openAI, baseURL: baseURL, model: model,
-            systemPrompt: SystemPrompt.build(customInstructions: customInstructions, assistant: assistant))
-        config.exampleUser = SystemPrompt.exampleUser
-        config.exampleReply = SystemPrompt.exampleReply
+            systemPrompt: SystemPrompt.build(customInstructions: customInstructions, assistant: assistant,
+                                             tools: tools))
+        config.computerTools = tools
+        // Without a thought before each step Qwen4-35B does not notice that the answer is already on
+        // screen: it pressed = again after a right result, then tried to repair the garbage. On eighteen
+        // Calculator tasks replayed with recorded screens, "low" solved all in two steps each; without it
+        // eight took 96 steps and none was solved.
+        if tools { config.reasoningEffort = "low" }
+        if !tools {
+            config.exampleUser = SystemPrompt.exampleUser
+            config.exampleReply = SystemPrompt.exampleReply
+        }
         config.sendsImages = sendsImages
         if let contextTokens { config.ollamaContextLength = contextTokens }
         return HTTPModelSession(configProvider: { config })

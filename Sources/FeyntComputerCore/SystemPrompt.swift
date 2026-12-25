@@ -94,10 +94,35 @@ public enum SystemPrompt {
     done
     """#
 
+    static let toolsFormat = #"""
+    # Output format
+    You act only by calling the tools; each call is one command. Make several calls in one reply: they run in order, each as soon as you finish writing it. Text outside tool calls is not run; to tell the user something, call `say`.
+
+    Targets: `#12` is element 12 from the latest <screen> list (preferred). `640,400` is a point in canvas pixels (same space as the screenshot and the @x,y positions in the list).
+    Use only ids from the latest <screen>; never guess one. Elements marked (disabled) do nothing until enabled; you may still click one right after the command that enables it (e.g. typing into a required field). Otherwise do what enables it first. If what you need isn't listed, call `look` with a screenshot.
+    Elements marked (in sheet), (in dialog), (in popover) or (in menu) are on top and get clicks and keys; prefer them over a same-named control behind.
+    End every reply with `look` (to see the result) or `done` (the task is finished).
+
+
+    """#
+
+    /// `base` with the tool-call output format instead of the command grammar, and without the
+    /// examples written in that grammar.
+    static let toolsBase: String = {
+        guard let format = base.range(of: "# Output format"), let work = base.range(of: "# How to work"),
+              let examples = base.range(of: "# Examples") else { return base }
+        return String(base[..<format.lowerBound]) + toolsFormat + String(base[work.lowerBound..<examples.lowerBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }()
+
     /// The full system prompt, with the user's custom instructions appended.
     /// `assistant` is the name the model is told it has: Diana and Feynt share this prompt.
-    public static func build(customInstructions: String = "", assistant: String = ComputerIdentity.name) -> String {
-        let named = assistant == "Diana" ? base : base.replacingOccurrences(of: "You are Diana,", with: "You are \(assistant),")
+    /// - Parameter tools: the model gets the commands as tools (`ComputerTools`): the output format
+    ///   section asks for tool calls, and the text-grammar examples are left out.
+    public static func build(customInstructions: String = "", assistant: String = ComputerIdentity.name,
+                             tools: Bool = false) -> String {
+        let prompt = tools ? toolsBase : base
+        let named = assistant == "Diana" ? prompt : prompt.replacingOccurrences(of: "You are Diana,", with: "You are \(assistant),")
         let custom = customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !custom.isEmpty else { return named }
         return named + "\n\n# The user's preferences\n" + custom

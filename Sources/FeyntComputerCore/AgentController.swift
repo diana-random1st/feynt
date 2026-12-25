@@ -41,6 +41,12 @@ public final class AgentController: ActionExecutorDelegate {
     private var lastBatch: [Action] = []
     private var pendingBatch: [Action] = []
     private var repeatStreak = 0
+    /// How many batches in a row were the same, whatever they did to the screen.
+    private var sameBatchCount = 1
+    /// From this many identical batches the model is told, and at the limit the task ends. High, because
+    /// clicking Next through a dozen pages is legitimate; scrolling is never counted.
+    private static let sameBatchNoteAt = 3
+    private static let sameBatchLimit = 12
     /// The task's first message, until it has been sent (a steer before then folds into it).
     private var unsentTaskInstruction: String?
     private var pendingSteer: String?
@@ -486,6 +492,7 @@ public final class AgentController: ActionExecutorDelegate {
         lastBatch = []
         pendingBatch = []
         repeatStreak = 0
+        sameBatchCount = 1
         batchFailure = nil
         consecutiveFailedTurns = 0
         lastFailure = nil
@@ -502,9 +509,14 @@ public final class AgentController: ActionExecutorDelegate {
             lastScreenFingerprint = fingerprint
             if !batch.isEmpty { lastBatch = batch }
         }
+        let onlyScrolls = batch.allSatisfy { if case .scroll = $0 { return true } else { return false } }
+        sameBatchCount = batch == lastBatch && !onlyScrolls ? sameBatchCount + 1 : 1
+        if sameBatchCount >= Self.sameBatchLimit { return ([], true) }
         guard let fingerprint, let previous = lastScreenFingerprint, !batch.isEmpty, fingerprint == previous else {
             repeatStreak = 0
-            return ([], false)
+            guard sameBatchCount >= Self.sameBatchNoteAt else { return ([], false) }
+            return (["you have run exactly the same commands \(sameBatchCount) times in a row. If you did not mean to, stop "
+                     + "repeating them: read the screen, clear or undo what went wrong, and take a different step"], false)
         }
         repeatStreak = batch == lastBatch ? repeatStreak + 1 : 0
         if repeatStreak >= 2 { return ([], true) }
@@ -737,7 +749,7 @@ public final class AgentController: ActionExecutorDelegate {
             let progress = progressNotes(for: observation, afterBatch: pendingBatch)
             pendingBatch = []
             if progress.stop {
-                ui.agentSaid("I stopped: the same steps kept repeating without changing anything.")
+                ui.agentSaid("I stopped: the same steps kept repeating without getting anywhere.")
                 finishTask()
                 return
             }

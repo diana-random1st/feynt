@@ -14,6 +14,9 @@ struct HTTPChatMessage: Sendable, Equatable {
     enum Block: Sendable, Equatable {
         case text(String)
         case jpeg(Data)
+        /// A tool call in an assistant message (`HTTPModelConfig.computerTools`). Sent back as the
+        /// message's `tool_calls`, each answered by a `tool` message with `ComputerTools.resultNote`.
+        case toolCall(HTTPToolCall)
     }
 
     var role: Role
@@ -30,6 +33,17 @@ struct HTTPChatMessage: Sendable, Equatable {
     var images: [Data] {
         blocks.compactMap { if case let .jpeg(d) = $0 { return d } else { return nil } }
     }
+
+    var toolCalls: [HTTPToolCall] {
+        blocks.compactMap { if case let .toolCall(call) = $0 { return call } else { return nil } }
+    }
+}
+
+/// One complete tool call from the model: OpenAI's `id`, function `name` and `arguments` (a JSON string).
+struct HTTPToolCall: Sendable, Equatable {
+    var id: String
+    var name: String
+    var arguments: String
 }
 
 /// History rules: only the newest user message keeps its screenshot, roles always alternate (a user
@@ -62,6 +76,7 @@ enum HTTPModelHistory {
                 switch block {
                 case .jpeg: return .text(omittedScreenshotNote)
                 case let .text(text): return compactOlderScreens ? .text(compactScreens(in: text)) : block
+                case .toolCall: return block
                 }
             }
         }
@@ -71,6 +86,28 @@ enum HTTPModelHistory {
             result.append(.user(blocks))
         }
         return result
+    }
+
+    /// How many identical replies in a row count as the model copying itself.
+    static let repeatLimit = 3
+
+    /// `history` (ending in a user message) without the copies, when its last `repeatLimit` or more replies
+    /// made exactly the same calls; nil when they did not. The newest copy stays, with the screen it led to.
+    ///
+    /// A model copies such a run for ever: with four identical clicks in the history Qwen4-35B, answering
+    /// without thinking, clicked on until the turn limit, even when told to stop. Without the copies it goes
+    /// on to another step. Scrolling is left alone: there the same call is how a page is read.
+    static func collapsingRepeats(_ history: [HTTPChatMessage]) -> [HTTPChatMessage]? {
+        func signature(_ message: HTTPChatMessage) -> [String] {
+            message.toolCalls.filter { $0.name != "look" }.map { $0.name + " " + $0.arguments }
+        }
+        let replies = history.indices.filter { history[$0].role == .assistant }
+        guard let last = replies.last, last < history.count - 1 else { return nil }
+        let repeated = signature(history[last])
+        guard !repeated.isEmpty, !repeated.allSatisfy({ $0.hasPrefix("scroll ") }) else { return nil }
+        let copies = replies.reversed().prefix { signature(history[$0]) == repeated }
+        guard copies.count >= repeatLimit, let first = copies.last else { return nil }
+        return Array(history[..<first] + history[last...])
     }
 
     /// Drops the oldest user/assistant pairs once there are more than `maxTurns` user messages, down to
@@ -124,6 +161,7 @@ enum HTTPModelHistory {
                 switch block {
                 case let .text(text): return sum + estimatedTokens(text)
                 case .jpeg: return sum + 1_500
+                case let .toolCall(call): return sum + estimatedTokens(call.name + call.arguments) + 40
                 }
             }
         }
@@ -219,11 +257,15 @@ struct HTTPModelRequestPlan: Sendable {
     /// before or in the middle of its commands).
     var outputTokenLimit: Int {
         let base = max(1, config.maxTokens)
-        return mayReason ? max(base, Self.reasoningOutputTokens) : base
+        guard mayReason else { return base }
+        return max(base, config.computerTools ? Self.stepReasoningTokens : Self.reasoningOutputTokens)
     }
 
     /// The output limit used while the model may reason.
     static let reasoningOutputTokens = 8192
+    /// The same for one computer-use step on a local model: past this it is going in circles, and 8192
+    /// tokens of that took over a minute before the reply came back empty.
+    static let stepReasoningTokens = 2048
 
     /// The model may spend output tokens on reasoning with this request: an OpenAI-compatible request with
     /// a reasoning effort other than "none" (or whose effort the server rejected, so the model reasons at its
@@ -299,7 +341,7 @@ enum HTTPModelWire {
     static func chatRequest(for plan: HTTPModelRequestPlan) throws -> URLRequest {
         var plan = plan
         let config = plan.config
-        if !config.exampleUser.isEmpty, !config.exampleReply.isEmpty {
+        if !config.exampleUser.isEmpty, !config.exampleReply.isEmpty, !config.computerTools {
             plan.messages = [.user([.text(config.exampleUser)]), .assistant(config.exampleReply)] + plan.messages
         }
         if !plan.sendsImages { plan.messages = HTTPModelHistory.withoutImages(plan.messages) }
@@ -395,12 +437,23 @@ enum HTTPModelWire {
             switch message.role {
             case .assistant:
                 let text = message.joinedText
-                messages.append(["role": "assistant", "content": text.isEmpty ? "…" : text])
+                let calls = message.toolCalls
+                guard !calls.isEmpty else {
+                    messages.append(["role": "assistant", "content": text.isEmpty ? "…" : text])
+                    continue
+                }
+                messages.append(["role": "assistant", "content": text, "tool_calls": calls.map { call in
+                    ["id": call.id, "type": "function", "function": ["name": call.name, "arguments": call.arguments]]
+                }])
+                for call in calls {
+                    messages.append(["role": "tool", "tool_call_id": call.id, "content": ComputerTools.resultNote])
+                }
             case .user:
                 messages.append(["role": "user", "content": openAIUserContent(message.blocks)])
             }
         }
         var body: [String: Any] = ["model": config.model, "stream": true, "messages": messages]
+        if config.computerTools { body["tools"] = ComputerTools.definitions }
         body[plan.sendsMaxTokensField ? "max_tokens" : "max_completion_tokens"] = plan.outputTokenLimit
         if isOpenAI || host == "openrouter.ai" || host.hasSuffix(".openrouter.ai") {
             body["stream_options"] = ["include_usage": true]
@@ -447,6 +500,8 @@ enum HTTPModelWire {
                 case let .jpeg(data):
                     return ["type": "image",
                             "source": ["type": "base64", "media_type": "image/jpeg", "data": data.base64EncodedString()]]
+                case .toolCall:
+                    return nil // Tools are only sent on the OpenAI backend.
                 }
             }
             if content.isEmpty { content = [["type": "text", "text": "…"]] }
@@ -592,6 +647,11 @@ enum HTTPStreamEvent: Sendable, Equatable {
     case started
     /// Visible text (thinking is never surfaced).
     case text(String)
+    /// A piece of a streamed OpenAI tool call (`delta.tool_calls[i]`); only the stream readers see these,
+    /// and they assemble them into `toolCall`.
+    case toolCallFragment(index: Int, id: String?, name: String?, arguments: String)
+    /// A complete tool call, delivered as soon as its arguments are whole.
+    case toolCall(HTTPToolCall)
     case usage(HTTPUsage)
     case stopReason(String)
     /// The reply is complete (`message_stop`, or Ollama's `done: true`).
@@ -825,6 +885,12 @@ enum OpenAIStreamDecoder {
         if let choice = choices.first(where: { jsonInt($0["index"]) == 0 }) ?? choices.first {
             let delta = choice["delta"] as? [String: Any] ?? choice["message"] as? [String: Any] ?? [:]
             if let text = contentText(delta["content"]), !text.isEmpty { events.append(.text(text)) }
+            for (position, call) in (delta["tool_calls"] as? [[String: Any]] ?? []).enumerated() {
+                let function = call["function"] as? [String: Any] ?? [:]
+                events.append(.toolCallFragment(index: jsonInt(call["index"]) ?? position, id: call["id"] as? String,
+                                                name: function["name"] as? String,
+                                                arguments: function["arguments"] as? String ?? ""))
+            }
             if let reason = choice["finish_reason"] as? String { events.append(.stopReason(normalizedStopReason(reason))) }
         }
         if let usage = object["usage"] as? [String: Any] { events.append(.usage(HTTPUsage(openAI: usage))) }
@@ -848,6 +914,45 @@ enum OpenAIStreamDecoder {
         case "stop": return "end_turn"
         default: return reason
         }
+    }
+}
+
+/// Puts streamed tool-call pieces back together. A call is released as soon as it has a name and its
+/// arguments parse as a JSON object, so its command runs while the model is still writing the next one
+/// (Feynt's server sends every call whole, in one piece). Calls still incomplete at the end of the reply
+/// are released then, in order; their arguments may be broken, which the command parser reports.
+struct ToolCallAssembler {
+    private struct Pending {
+        var id = ""
+        var name = ""
+        var arguments = ""
+        var released = false
+    }
+
+    private var pending: [Int: Pending] = [:]
+
+    mutating func feed(index: Int, id: String?, name: String?, arguments: String) -> HTTPToolCall? {
+        var call = pending[index] ?? Pending()
+        if let id, !id.isEmpty { call.id = id }
+        if let name, !name.isEmpty { call.name += name }
+        call.arguments += arguments
+        defer { pending[index] = call }
+        guard !call.released, !call.name.isEmpty,
+              let data = call.arguments.data(using: .utf8),
+              (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { return nil }
+        call.released = true
+        return Self.complete(call, index: index)
+    }
+
+    mutating func finish() -> [HTTPToolCall] {
+        let rest = pending.filter { !$0.value.released && !$0.value.name.isEmpty }.sorted { $0.key < $1.key }
+        pending = [:]
+        return rest.map { Self.complete($0.value, index: $0.key) }
+    }
+
+    private static func complete(_ call: Pending, index: Int) -> HTTPToolCall {
+        HTTPToolCall(id: call.id.isEmpty ? "call_\(index)" : call.id, name: call.name,
+                     arguments: call.arguments.isEmpty ? "{}" : call.arguments)
     }
 }
 
@@ -990,7 +1095,7 @@ enum HTTPModelTransport {
         let started = clock.now
         func forward(_ event: HTTPStreamEvent) {
             switch event {
-            case .text, .finished: committed = true
+            case .text, .toolCall, .finished: committed = true
             default: break
             }
             emit(event)
@@ -1127,12 +1232,14 @@ enum HTTPModelTransport {
         var splitter = HTTPLineSplitter()
         var parser = SSEParser()
         var filter = thinkFilter
+        var calls = ToolCallAssembler()
         var finished = false
         var sawStopReason = false
         var strayJSON = ""
         func flushFilter() {
             let rest = filter.finish()
             if !rest.isEmpty { emit(.text(rest)) }
+            for call in calls.finish() { emit(.toolCall(call)) }
         }
         func deliver(_ message: SSEParser.Message) throws {
             guard !finished else { return }
@@ -1141,6 +1248,11 @@ enum HTTPModelTransport {
                 case let .text(text):
                     let visible = filter.feed(text)
                     if !visible.isEmpty { emit(.text(visible)) }
+                    continue
+                case let .toolCallFragment(index, id, name, arguments):
+                    if let call = calls.feed(index: index, id: id, name: name, arguments: arguments) {
+                        emit(.toolCall(call))
+                    }
                     continue
                 case .finished:
                     finished = true
@@ -1185,7 +1297,12 @@ enum HTTPModelTransport {
         if !events.contains(.started) { emit(.started) }
         // The whole reply is here: reasoning without its opening tag can be removed too.
         var filter = ThinkTagFilter(holdsUntaggedStart: true)
+        var calls = ToolCallAssembler()
         for event in events {
+            if case let .toolCallFragment(index, id, name, arguments) = event {
+                if let call = calls.feed(index: index, id: id, name: name, arguments: arguments) { emit(.toolCall(call)) }
+                continue
+            }
             guard case let .text(text) = event else {
                 emit(event)
                 continue
@@ -1193,6 +1310,7 @@ enum HTTPModelTransport {
             let visible = filter.feed(text) + filter.finish()
             if !visible.isEmpty { emit(.text(visible)) }
         }
+        for call in calls.finish() { emit(.toolCall(call)) }
         emit(.finished)
     }
 
