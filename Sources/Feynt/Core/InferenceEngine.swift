@@ -62,6 +62,8 @@ enum EngineError: LocalizedError {
     case noVision
     /// A request the active engine cannot serve; the text names what and why.
     case unsupported(String)
+    /// The same for a limit of the model itself, which no setting lifts.
+    case unsupportedByModel(String)
 
     var errorDescription: String? {
         switch self {
@@ -77,6 +79,8 @@ enum EngineError: LocalizedError {
         case .unsupported(let what):
             return "This mode does not support \(what). Switch the low-memory mode off in "
                 + "Settings for this request."
+        case .unsupportedByModel(let what):
+            return what + " Use another model for this request."
         case .contextTooLong(let prompt, let reply, let limit):
             return "The prompt is \(prompt) tokens and the reply may take \(reply) more, but this "
                 + "model is limited to \(limit) tokens to stay within its memory budget. Shorten "

@@ -55,6 +55,7 @@ struct ModelView: View {
                     .foregroundStyle(active ? .green : .secondary)
                 Text(spec.title).font(.body).bold()
                 Text(spec.subtitle).foregroundStyle(.secondary)
+                FitLabel(spec: spec)
                 Spacer()
                 Button(active ? "Active" : "Switch") { switchTo(spec) }
                     .disabled(active || engine.state.isBusy || downloader.isDownloading)
@@ -78,6 +79,13 @@ struct ModelView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if let license = spec.license {
+                HStack(spacing: 6) {
+                    Text(license.attribution)
+                    Link(license.name, destination: license.url)
+                }
+                .font(.caption)
+            }
             if let size = sizes[spec.id], size > 0 {
                 Text("On disk: \(Paths.formatBytes(size))").font(.caption)
                     .foregroundStyle(.secondary)
@@ -161,5 +169,19 @@ struct ModelView: View {
         }
         unclaimed = folders
         sizes = result
+    }
+}
+
+/// Whether a model is the one for this Mac, or more than it can hold.
+struct FitLabel: View {
+    let spec: ModelSpec
+    private let memory = Paths.physicalMemoryBytes()
+
+    var body: some View {
+        if spec.id == ModelCatalog.recommended(memory: memory).id {
+            Text("Recommended").font(.caption).bold().foregroundStyle(.green)
+        } else if let warning = ModelCatalog.fit(spec, memory: memory).warning {
+            Text(warning).font(.caption).foregroundStyle(.orange)
+        }
     }
 }

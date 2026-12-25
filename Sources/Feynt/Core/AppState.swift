@@ -35,6 +35,9 @@ final class AppState: ObservableObject {
                 if spec.lowMemory, let budget = settings.lowMemoryMode.budgetBytes {
                     return StreamingMoEEngine(budgetBytes: budget)
                 }
+                if spec.engine == .neutrino {
+                    return NeutrinoEngine(contextLength: spec.contextLimit ?? 32_768)
+                }
                 // A declared adapter that is not on disk still gets a path, so loading fails
                 // with its name instead of the base model answering under the adapter's.
                 let adapter = spec.adapter.map {

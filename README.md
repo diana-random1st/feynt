@@ -69,6 +69,7 @@ speculation speeds it up.
 | Qwen4-35B-A3B pi | +27.5 MB | ~5% below the default | the same weights with harness-hub's pi adapter: agent work in pi or `feynt`, fewer output tokens |
 | Qwen3.6-35B-A3B Uncensored | 19.6 GB | 106-109 tok/s, 225-230 on code with its drafter | code and agent work where Qwen4 does not fit; low-memory mode |
 | Qwen3.8-27B, four rows | 16 GB | 35-40 tok/s with DFlash 2 | careful prose; NVIDIA draft and pi adapter variants |
+| Neutrino-2 | 5.0 GB | 90-144 tok/s, 75 on Russian | code and agent work on a 16-24 GB Mac; text only, own licence |
 | Qwen3.5-4B | 3.0 GB | 108-121 tok/s | summaries and logs within 8 GB, up to 56k tokens |
 | Qwen3.5-2B | 1.7 GB | 241 tok/s | summarise, extract JSON, classify |
 
@@ -142,6 +143,23 @@ with DFlash 2. Four rows share two copies of the weights — the uncensored one,
 stock one with DFlash 2, with NVIDIA's 4B draft (about 12% faster on prose, slower on code),
 or with harness-hub's pi adapter for the pi coding agent.
 
+### Neutrino-2
+
+[Fermion Research's](https://fermionresearch.com/research/neutrino-2/) 26B MoE packed into 4.8 GB,
+for Macs with no room for a 35B: a 6.4 GB process, 26 of 30 tasks on feynt-agent-bench against
+26-28 for Qwen4-35B. MLX cannot read its weights, so Fermion's Metal library runs them and Feynt
+does the rest: prompt, sampling, drafts, thinking budget, prefix cache. Drafting for
+itself, it decodes at 90-144 tok/s on an M3 Max; prompts are read at 640 tok/s, and a tool list
+and system message read once are kept on disk, so 4,200 tokens come back in 0.18 s after a
+restart. No images and no response schemas. Needs macOS 15.
+The first load after an install takes about 25 s while macOS compiles the kernels; later ones about 1 s.
+
+Powered by Neutrino, Fermion Research. The weights and the library are under the
+[Fermion Community License 1.1](https://huggingface.co/FermionResearch/Neutrino-2/blob/main/LICENSE.md):
+free for people, research and organisations under US$1M in revenue and funding (commercial use
+there needs a free registration); larger organisations need a commercial licence. Check that your
+use fits before downloading.
+
 ### Low-memory mode
 
 Settings → Memory → Low-memory mode keeps **Qwen3.6-35B-A3B** within 4 or 8 GB: the core
@@ -161,7 +179,7 @@ Models live in `~/Library/Application Support/Feynt/models`.
 
 ## What it does
 
-- First-run wizard: memory and disk check, then a model choice, then a download of whatever
+- First-run wizard: memory and disk check, then a model choice with the one that fits this Mac first, then a download of whatever
   is missing with progress in bytes actually written.
 - Menu bar: state, live tok/s, accepted tokens per round, the port and a copy-URL button,
   load and unload, re-download, chat, log, idle timeout.

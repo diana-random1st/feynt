@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HuggingFace
 import MLXHuggingFace
@@ -15,7 +16,7 @@ final class ModelDownloader: ObservableObject {
     private var task: Task<Void, Never>?
 
     /// Weights, configs and chat templates; everything else in a repo is dead weight here.
-    private static let wanted = [".safetensors", ".json", ".jinja", ".txt", ".model"]
+    nonisolated private static let wanted = [".safetensors", ".json", ".jinja", ".txt", ".model"]
 
     func download(_ specs: [ModelSpec], completion: @escaping (Bool) -> Void) {
         guard !isDownloading else { return }
@@ -98,8 +99,7 @@ final class ModelDownloader: ObservableObject {
         let tree = try await client.modelTree(Repo.ID(stringLiteral: repo), revision: revision)
         let entries = tree.filter { entry in
             entry.type == .file && !entry.path.contains("/")
-                && wanted.contains { entry.path.hasSuffix($0) }
-                && only?.contains(entry.path) != false
+                && (only?.contains(entry.path) ?? wanted.contains { entry.path.hasSuffix($0) })
         }
         let files = entries.map { RemoteFile(path: $0.path, bytes: Int64($0.size ?? 0)) }
         // A part of a repository is the files named, all of them: one the repository has
@@ -118,10 +118,11 @@ final class ModelDownloader: ObservableObject {
     ) async throws -> URL {
         Paths.ensureDirectory(Paths.modelsRoot)
         let client = HubClient(cache: HubCache(cacheDirectory: Paths.modelsRoot))
-        let revision = await Self.revision(client, repo: spec.repo)
+        let revision: String
+        if let pinned = spec.revision { revision = pinned } else { revision = await Self.revision(client, repo: spec.repo) }
         let (files, totalBytes) = try await rootFiles(
             client, repo: spec.repo, revision: revision, only: spec.files)
-        guard files.contains(where: { $0.path.hasSuffix(".safetensors") }) else {
+        guard files.contains(where: { $0.path.hasSuffix(".safetensors") || $0.path.hasSuffix(".weights") }) else {
             throw DownloadError.noWeightsAtRoot(spec.repo)
         }
 
@@ -168,8 +169,28 @@ final class ModelDownloader: ObservableObject {
                 "\(Paths.formatBytes(done)) of \(Paths.formatBytes(totalBytes)) · "
                     + "\(Paths.formatBytes(Int64(rate)))/s · \(remainingText(remaining)) left")
         }
+        for file in files {
+            guard let expected = spec.checksums[file.path] else { continue }
+            onProgress(1, "checking \(file.path)")
+            try await Self.check(destination.appending(path: file.path), sha256: expected, repo: spec.repo)
+        }
         try ModelResolver.completeDownload.write(to: marker, options: .atomic)
         return destination
+    }
+
+    /// Deletes a file that is not the one that was tested, so that a retry fetches it again.
+    nonisolated static func check(_ file: URL, sha256 expected: String, repo: String) async throws {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: 16 << 20) }), !chunk.isEmpty {
+            try Task.checkCancellation()
+            hash.update(data: chunk)
+        }
+        guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == expected else {
+            try? FileManager.default.removeItem(at: file)
+            throw DownloadError.corrupted(repo, file.lastPathComponent)
+        }
     }
 
     nonisolated private static func remainingText(_ seconds: TimeInterval) -> String {
@@ -184,11 +205,14 @@ final class ModelDownloader: ObservableObject {
 enum DownloadError: LocalizedError {
     case noWeightsAtRoot(String)
     case missingFiles(String, [String])
+    case corrupted(String, String)
 
     var errorDescription: String? {
         switch self {
         case .noWeightsAtRoot(let repo):
             "\(repo) has no weights at its root — the catalog entry points at the wrong path"
+        case .corrupted(let repo, let name):
+            "\(repo): \(name) arrived damaged or was replaced; it was deleted, try again"
         case .missingFiles(let repo, let names):
             "\(repo) no longer has \(names.joined(separator: ", ")) at its root — "
                 + "the catalog entry names files the repository does not hold"

@@ -1,0 +1,9 @@
+NeutrinoRuntime.swift, NeutrinoDrafting.swift, NeutrinoSampling.swift and NeutrinoReply.swift
+follow the decoding loop, draft scheduler, verifiers and thinking budget of
+fermion-research 0.3.34 (https://pypi.org/project/fermion-research/),
+Copyright Fermion Research, licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). They were rewritten in Swift; the context
+drafter uses a different index.
+
+The compiled runtime, the Neutrino-2 weights, draft head and tokenizer are not part of this
+directory. They are licensed under the Fermion Community License 1.1.

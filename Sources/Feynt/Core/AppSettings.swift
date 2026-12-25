@@ -39,7 +39,7 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(computerUse, forKey: "computerUse") }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, memory: Int64 = Paths.physicalMemoryBytes()) {
         self.defaults = defaults
         computerUse = defaults.bool(forKey: "computerUse")
         port = (defaults.object(forKey: "port") as? Int) ?? 19234
@@ -48,9 +48,12 @@ final class AppSettings: ObservableObject {
         maxTokens = (defaults.object(forKey: "maxTokens") as? Int) ?? 4096
         // A model the catalog dropped falls back to the default here, not only in
         // `selectedModel`: the model window marks the active row by this id.
+        // Before the wizard has run, the model that fits this Mac takes its place.
+        let isSetUp = defaults.bool(forKey: "wizardCompleted")
+        let fallback = isSetUp ? ModelCatalog.defaultModel : ModelCatalog.recommended(memory: memory)
         selectedModelID = defaults.string(forKey: "selectedModelID")
-            .flatMap(ModelCatalog.model(id:))?.id ?? ModelCatalog.defaultModel.id
-        wizardCompleted = defaults.bool(forKey: "wizardCompleted")
+            .flatMap(ModelCatalog.model(id:))?.id ?? fallback.id
+        wizardCompleted = isSetUp
         checkForUpdates = (defaults.object(forKey: "checkForUpdates") as? Bool) ?? true
         // `--low-memory 4|8` on a headless run sets the mode for that run only: assigned in
         // init, so `didSet` does not persist it over the app's own choice.

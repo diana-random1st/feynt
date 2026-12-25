@@ -117,6 +117,18 @@ else
     exit 1
 fi
 
+# Fermion's runtime for Neutrino-2, opened by the app when that model is loaded. Its licence
+# travels with it.
+NEUTRINO="$ROOT/.build/neutrino"
+"$PKG/fetch-neutrino.sh" "$NEUTRINO"
+for file in libfermion_n2.dylib fermion_n2.metallib fermion_n2_m32.metallib; do
+    cp "$NEUTRINO/$file" "$APP/Contents/MacOS/$file"
+done
+mkdir -p "$APP/Contents/Resources/Neutrino-2"
+cp "$NEUTRINO/LICENSE-NEUTRINO-2.md" "$NEUTRINO/NOTICE-NEUTRINO-2" "$APP/Contents/Resources/Neutrino-2/"
+cp "$ROOT/Sources/FeyntNeutrino/NOTICE" "$APP/Contents/Resources/Neutrino-2/NOTICE-FEYNT"
+echo "   neutrino runtime: fermion-research 0.3.34"
+
 if [ "$IDENTITY" = "-" ]; then
     echo "3. Codesigning (ad-hoc; set FEYNT_SIGN_IDENTITY for a Developer ID)..."
 else
@@ -145,6 +157,9 @@ fi
 # The metallib is a Mach-O object, and codesign will not seal an app whose MacOS/ holds an
 # unsigned one: "code object is not signed at all. In subcomponent: .../mlx.metallib".
 sign "$APP/Contents/MacOS/mlx.metallib"
+sign "$APP/Contents/MacOS/libfermion_n2.dylib"
+sign "$APP/Contents/MacOS/fermion_n2.metallib"
+sign "$APP/Contents/MacOS/fermion_n2_m32.metallib"
 sign "$APP/Contents/MacOS/feynt-cli"
 sign "$APP/Contents/MacOS/Feynt" --entitlements "$PKG/Feynt.entitlements"
 sign "$APP" --entitlements "$PKG/Feynt.entitlements"

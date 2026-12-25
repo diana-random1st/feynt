@@ -29,6 +29,22 @@ enum DrafterKind: Hashable {
     case mtpHead
 }
 
+/// Which runtime reads a model's weights.
+enum EngineKind: Hashable {
+    case mlx
+    /// Fermion's packed format, run by ``NeutrinoEngine``.
+    case neutrino
+}
+
+/// A model's own terms, shown beside it; whether they allow a use is for the user to check.
+struct ModelLicense: Hashable {
+    let name: String
+    let summary: String
+    let url: URL
+    /// The line the licence wants shown wherever the model is offered.
+    let attribution: String
+}
+
 struct ModelSpec: Identifiable, Hashable {
     let id: String
     let title: String
@@ -63,6 +79,13 @@ struct ModelSpec: Identifiable, Hashable {
     var files: [String]? = nil
     /// The folder on disk when it is not named after the repository.
     var directory: String? = nil
+    var engine: EngineKind = .mlx
+    var license: ModelLicense? = nil
+    /// The commit to download; `nil` for the newest.
+    var revision: String? = nil
+    var drafterRevision: String? = nil
+    /// SHA-256 of files that must arrive exactly as they were tested, the drafter's included.
+    var checksums: [String: String] = [:]
 
     var directoryName: String {
         directory ?? repo.split(separator: "/").last.map(String.init) ?? repo
@@ -84,6 +107,8 @@ struct ModelSpec: Identifiable, Hashable {
             // A part of a repository is not the model the repository's name promises.
             spec.directory = "\(spec.directoryName)-drafter"
         }
+        spec.revision = drafterRevision
+        spec.checksums = checksums
         return spec
     }
 
@@ -369,9 +394,78 @@ enum ModelCatalog {
         adapterRepo: "harness-hub/Qwen4-35B-A3B-pi-adapted",
         adapterApproximateBytes: 28_700_000)
 
+    /// Neutrino-2, Fermion Research's packed 26B MoE: 24 layers, twelve of them run three
+    /// times, in 4.8 GB. The one model here with a MoE's judgement in a small model's memory:
+    /// 26 of 30 tasks on feynt-agent-bench against 26-28 for Qwen4-35B, in a 6.4 GB process.
+    ///
+    /// MLX cannot read the weights. Fermion's Metal library runs them, and ``FeyntNeutrino``
+    /// does everything around it. M3 Max: 66-69 tok/s one token at a time, 75 on Russian and
+    /// 90-144 on English and code with its draft head; prompts read at 640 tok/s.
+    static let neutrino = ModelSpec(
+        id: "neutrino-2",
+        title: "Neutrino-2",
+        subtitle: "26B MoE in 5 GB, for 16-24 GB Macs",
+        repo: "FermionResearch/Neutrino-2",
+        approximateBytes: 4_868_000_000,
+        drafterRepo: "FermionResearch/Neutrino-2-Draft",
+        drafterApproximateBytes: 137_600_000,
+        drafterFiles: ["config.json", NeutrinoEngine.draftFile, "LICENSE.md", "NOTICE"],
+        contextLimit: 65_536,
+        bestFor: "code and agent work in under 8 GB of memory, up to 64k tokens; text only",
+        files: ["config.json", "tokenizer.json", NeutrinoEngine.weightsFile, "LICENSE.md", "NOTICE"],
+        engine: .neutrino,
+        license: ModelLicense(
+            name: "Fermion Community License 1.1",
+            summary: "Free for personal use, research and organisations with under US$1M in both yearly revenue "
+                + "and funding; commercial use there needs a free registration with Fermion. Larger "
+                + "organisations need a commercial licence.",
+            url: URL(string: "https://huggingface.co/FermionResearch/Neutrino-2/blob/main/LICENSE.md")!,
+            attribution: "Powered by Neutrino, Fermion Research"),
+        revision: "8b242b071c7ff77d34a57c42deb4450d36ce7c27",
+        drafterRevision: "3fe722ca90d186221731f2a438c72f28e44756d3",
+        checksums: [
+            NeutrinoEngine.weightsFile: "08112f22b4d24b6e71f2ea0b5f7dc01f086deab90045c36d524f78ea3a92e1e2",
+            NeutrinoEngine.draftFile: "3e9c7f4fd60bd39d76e811ddfdb32371c8b693ee0a0947aad8f2c3b00f40ac69",
+            "tokenizer.json": "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6",
+        ])
+
     static let defaultModel = qwen4Uncensored
 
-    static let all: [ModelSpec] = [qwen4Uncensored, qwen4Pi, uncensoredMoE, uncensored, stock, stockNvidiaDraft, pi, small, tiny]
+    static let all: [ModelSpec] = [
+        qwen4Uncensored, qwen4Pi, uncensoredMoE, uncensored, stock, stockNvidiaDraft, pi, neutrino, small, tiny,
+    ]
+
+    // MARK: - What this Mac can run
+
+    enum Fit {
+        case fits, tight, tooLarge
+
+        /// Shown beside a model that will not run well; nothing for one that will.
+        var warning: String? {
+            switch self {
+            case .fits: return nil
+            case .tight: return "tight on this Mac"
+            case .tooLarge: return "too large for this Mac"
+            }
+        }
+    }
+
+    /// How a model sits in `memory` bytes of RAM.
+    ///
+    /// An estimate: the weights plus 3 GB for the process and a working context, which is
+    /// what the 4B (6.3 GB at 36k tokens) and Neutrino-2 (6.4 GB) measured, or less. Past
+    /// about 70% of memory the GPU's share runs out or other apps are pushed to swap.
+    static func fit(_ spec: ModelSpec, memory: Int64) -> Fit {
+        let share = Double(spec.totalApproximateBytes + 3_000_000_000) / Double(max(memory, 1))
+        return share <= 0.70 ? .fits : share <= 0.90 ? .tight : .tooLarge
+    }
+
+    /// The strongest model that fits: Qwen4 from 64 GB, Qwen3.6 from 32, Neutrino-2 from 16
+    /// and the 2B below. Before macOS 15, which Neutrino-2 needs, the 4B takes its place.
+    static func recommended(memory: Int64, neutrinoRuns: Bool = NeutrinoEngine.isSupported) -> ModelSpec {
+        let candidates = [qwen4Uncensored, uncensoredMoE] + (neutrinoRuns ? [neutrino] : []) + [small]
+        return candidates.first { fit($0, memory: memory) == .fits } ?? tiny
+    }
 
     /// The model the low-memory mode can run, or `nil` while the catalog has none.
     static var lowMemoryModel: ModelSpec? { all.first(where: \.lowMemory) }
@@ -387,7 +481,7 @@ enum ModelResolver {
     static let completeDownload = Data("complete".utf8)
 
     /// A directory counts as an installed model when it has a config and at least one
-    /// nonempty weight shard and no incomplete download.
+    /// nonempty weight file and no incomplete download.
     ///
     /// The size test is the whole point. A download that died left `model.safetensors` at
     /// zero length, this returned true, and the app decided the model was installed - so it
@@ -411,7 +505,7 @@ enum ModelResolver {
             }) else { return false }
         }
         return entries.contains { name in
-            guard name.hasSuffix(".safetensors") else { return false }
+            guard name.hasSuffix(".safetensors") || name.hasSuffix(".weights") else { return false }
             let size = (try? fm.attributesOfItem(atPath: directory.appending(path: name).path)[.size]) as? Int64
             return (size ?? 0) > 0
         }

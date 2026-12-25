@@ -119,6 +119,21 @@ struct SettingsView: View {
                 }
             }
 
+            Section("About") {
+                let info = Bundle.main.infoDictionary
+                LabeledContent("Feynt", value: info?["CFBundleShortVersionString"] as? String ?? "development build")
+                ForEach(ModelCatalog.all.filter { $0.license != nil }) { spec in
+                    if let license = spec.license {
+                        LabeledContent(spec.title) {
+                            HStack {
+                                Text(license.attribution)
+                                Link("Licence", destination: license.url)
+                            }
+                        }
+                    }
+                }
+            }
+
             Section("Diagnostics") {
                 LabeledContent("Status", value: engine.statusText)
                 LabeledContent("Speculative decoding", value: engine.speculative ? "on" : "off")

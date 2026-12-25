@@ -7,7 +7,7 @@ struct WizardView: View {
     @ObservedObject var downloader: ModelDownloader
 
     @State private var step = 0
-    @State private var chosen: ModelSpec = ModelCatalog.defaultModel
+    @State private var chosen: ModelSpec = ModelCatalog.recommended(memory: Paths.physicalMemoryBytes())
     @State private var downloadFinished = false
 
     var body: some View {
@@ -41,24 +41,17 @@ struct WizardView: View {
     private var requirementsStep: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("System check").font(.headline)
-            Text("The model runs inside the app through MLX — no external programs needed.")
+            Text("The model runs inside the app — no external programs needed.")
                 .foregroundStyle(.secondary)
 
             checkRow(
-                ok: ramBytes >= 24_000_000_000,
+                ok: ModelCatalog.fit(recommended, memory: ramBytes) == .fits,
                 title: "Memory",
-                detail: "\(Paths.formatBytes(ramBytes)) — 24 GB or more recommended")
+                detail: "\(Paths.formatBytes(ramBytes)) — \(recommended.title) fits this Mac best")
             checkRow(
                 ok: (freeBytes ?? 0) >= requiredBytes,
                 title: "Free space",
                 detail: "\(freeBytes.map(Paths.formatBytes) ?? "unknown") free, ~\(Paths.formatBytes(requiredBytes)) needed")
-
-            if ramBytes < 24_000_000_000 {
-                Label(
-                    "Low memory: a 27B model in 4-bit takes ~16 GB. Expect swapping and slowdowns.",
-                    systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
         }
     }
 
@@ -83,11 +76,17 @@ struct WizardView: View {
             // model the wizard has already selected is the one the user cannot see.
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(ModelCatalog.all) { spec in
+                    ForEach([recommended] + ModelCatalog.all.filter { $0.id != recommended.id }) { spec in
                         ModelCard(spec: spec, selected: chosen.id == spec.id) { chosen = spec }
                     }
                 }
                 .padding(.trailing, 4)
+            }
+            if ModelCatalog.fit(chosen, memory: ramBytes) != .fits {
+                Label(
+                    "\(chosen.title) needs more memory than this Mac can spare. Expect swapping and slowdowns.",
+                    systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
             }
             Text("Free on disk: \(freeBytes.map(Paths.formatBytes) ?? "unknown")")
                 .font(.callout).foregroundStyle(.secondary)
@@ -154,8 +153,8 @@ struct WizardView: View {
     }
 
     private func startStepThree() {
-        step = 2
         let missing = state.missingArtifacts(for: chosen)
+        step = 2
         guard !missing.isEmpty else {
             downloadFinished = true
             return
@@ -165,6 +164,7 @@ struct WizardView: View {
         }
     }
 
+    private var recommended: ModelSpec { ModelCatalog.recommended(memory: ramBytes) }
     private var ramBytes: Int64 { Paths.physicalMemoryBytes() }
     private var freeBytes: Int64? { Paths.freeDiskBytes() }
     private var requiredBytes: Int64 {
@@ -187,7 +187,10 @@ private struct ModelCard: View {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(spec.title).font(.headline)
+                    HStack(spacing: 8) {
+                        Text(spec.title).font(.headline)
+                        FitLabel(spec: spec)
+                    }
                     Text(spec.subtitle).foregroundStyle(.secondary)
                     HStack(spacing: 8) {
                         Text("~\(Paths.formatBytes(spec.approximateBytes))")
@@ -197,6 +200,10 @@ private struct ModelCard: View {
                         }
                     }
                     .font(.callout)
+                    if let license = spec.license {
+                        Text("\(license.attribution). \(license.summary)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
             }

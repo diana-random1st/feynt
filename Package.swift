@@ -31,6 +31,7 @@ let package = Package(
             dependencies: [
                 "FeyntStream",
                 "FeyntInference",
+                "FeyntNeutrino",
                 "FeyntAgent",
                 "FeyntComputer",
                 "FeyntComputerCore",
@@ -54,6 +55,9 @@ let package = Package(
         // The low-memory runtime: Qwen3.5-MoE in Metal, routed experts streamed from SSD.
         // No MLX here on purpose - see Sources/FeyntStream/README.md.
         .target(name: "FeyntStream", path: "Sources/FeyntStream", exclude: ["Vendor/TurboFieldfare/LICENSE"]),
+        // Neutrino-2: prompt, sampling, drafting and cache around Fermion's Metal library, which
+        // is opened at run time. No MLX: it cannot read these weights.
+        .target(name: "FeyntNeutrino", exclude: ["NOTICE"]),
         // The terminal agent: its tools, sandbox and loop, and the folder boundary the app's
         // read-only tools share. Foundation only, so the `feynt` command links no MLX.
         .target(name: "FeyntAgent"),
@@ -85,6 +89,8 @@ if ProcessInfo.processInfo.environment["FEYNT_TESTS"] == "1" {
             name: "FeyntTests", dependencies: ["Feynt", "FeyntStream", "FeyntAgent"], path: "Tests/FeyntTests",
             // Schema fixtures of the structured-output tests vendored from mac-mlx.
             resources: [.copy("MacMLXConstraint/Fixtures")]))
+    package.targets.append(
+        .testTarget(name: "FeyntNeutrinoTests", dependencies: ["FeyntNeutrino"]))
     package.targets.append(
         .testTarget(name: "FeyntComputerCoreTests", dependencies: ["FeyntComputerCore"], exclude: ["Fixtures"]))
 }
