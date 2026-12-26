@@ -17,6 +17,10 @@ struct FeyntApp: App {
 
     init() {
         Self.yieldToRunningInstance()
+        // The wired limit alone does not hold: after some seconds without GPU work macOS drops
+        // the weights from residency anyway, and the next prompt waits about 0.3 s for them.
+        // mlx asks again on this interval, which it reads once, when it first opens the GPU.
+        setenv("MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS", "500", 0)
     }
 
     /// Exits if another Feynt is already running, and brings that one forward instead.
@@ -87,6 +91,9 @@ struct FeyntApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by the first request to quit, which the unload then answers.
+    private var isQuitting = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Paths.ensureDirectory(Paths.logDirectory)
         Paths.ensureDirectory(Paths.modelsRoot)
@@ -130,20 +137,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.post(name: .feyntShowFirstRunWindow, object: nil)
     }
 
-    /// Quitting exits the process, which returns the weights' memory to the OS; the explicit
-    /// unload is belt and braces so the log records a clean shutdown.
+    /// Quitting exits the process, which returns the weights' memory to the OS. The unload
+    /// before it writes the recent prompts to disk, which takes under a second; five are the
+    /// most a quit or a logout waits for it.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // The app once exited with nothing in the log and no crash report, which left the
         // cause unknowable. Recording who asked settles that next time.
         AppLog.write("termination requested")
-        return .terminateNow
+        guard !isQuitting else { return .terminateLater }
+        isQuitting = true
+        var replied = false
+        func reply() {
+            guard !replied else { return }
+            replied = true
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task { @MainActor in
+            await AppState.shared.engine.unloadAll()
+            reply()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(5))
+            reply()
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         AppLog.write("app terminating")
         // Before the process exits, so no stdio server outlives Feynt and HTTP sessions end.
         MainActor.assumeIsolated { AppState.shared.mcp.shutdown() }
-        Task { @MainActor in await AppState.shared.engine.unloadAll() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -18,6 +18,7 @@ cask "feynt" do
   # download too, which is not what someone reinstalling wants.
   zap trash: [
     "~/Library/Application Support/Feynt",
+    "~/Library/Caches/com.random1st.feynt",
     "~/Library/Logs/Feynt",
     "~/Library/Preferences/com.random1st.feynt.plist",
   ]

@@ -386,6 +386,154 @@ private final class CountingModel: Module, LanguageModel {
         #expect(continuedReply == expected3)
     }
 
+    /// A conversation goes on from disk after a restart as it would have from memory: the
+    /// snapshot is the same bits, the head's state included. The second turn writes only its
+    /// own rows, and a new conversation starts from the system prompt on disk.
+    @Test func conversationGoesOnFromDiskAfterARestart() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let (config, model) = try Self.qwen4()
+        let head = try Self.qwen4Head(config)
+        let root = Self.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func generator() throws -> CachedPlainGenerator {
+            CachedPlainGenerator(
+                model: model, prefixCache: PrefixCache(), drafter: head,
+                disk: try SnapshotStore(root: root, label: "tiny", key: "a", minimumTokens: 8))
+        }
+        let limit = GenerateParameters(maxTokens: 6, temperature: 0)
+        func turn(_ generator: CachedPlainGenerator, _ prompt: [Int]) throws
+            -> ([Int], CachedPlainGenerator.Statistics)
+        {
+            var reply = [Int]()
+            let statistics = try generator.generate(
+                prompt: prompt, root: 600, checkpoints: [], parameters: limit, stopTokens: [],
+                isCancelled: { false }, onToken: { reply.append($0) })
+            return (reply, statistics)
+        }
+
+        let first = (0 ..< 900).map { ($0 * 577 + 11) % 500 }
+        let before = try generator()
+        let (reply, _) = try turn(before, first)
+        let second = first + reply + (0 ..< 40).map { ($0 * 31 + 7) % 500 }
+        let (inMemory, warm) = try turn(before, second)
+        #expect(warm.reusedPromptTokens == first.count + reply.count)
+        // The first turn's snapshots again, without the second's.
+        before.clear()
+        _ = try turn(before, first)
+        await before.shutdown()
+        let afterFirst = Self.sizes(root)
+        #expect(afterFirst.filter { $0.key.contains(".state.") }.count == 3)
+
+        let restarted = try generator()
+        let (fromDisk, restored) = try turn(restarted, second)
+        #expect(restored.reusedPromptTokens == first.count + reply.count)
+        #expect((restored.metal?.drafts ?? 0) > 0)
+        #expect(fromDisk == inMemory)
+        await restarted.shutdown()
+        let rows = Self.sizes(root).filter { $0.key.contains(".rows.") }
+        let whole = afterFirst.filter { $0.key.contains(".rows.") }.values.reduce(0, +)
+        let added = rows.filter { afterFirst[$0.key] == nil }.values.reduce(0, +)
+        #expect(added > 0 && added < whole / 8)
+
+        let other = Array(first.prefix(600)) + (0 ..< 300).map { ($0 * 13 + 5) % 500 }
+        let (_, rooted) = try turn(try generator(), other)
+        #expect(rooted.reusedPromptTokens == 600)
+    }
+
+    /// A file that was cut, and one of other weights, cost a prefill and not a wrong reply,
+    /// and are gone afterwards.
+    @Test func damagedAndForeignSnapshotsAreMisses() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let model = try Self.qwen4().1
+        let root = Self.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func store(_ key: String) throws -> SnapshotStore {
+            try SnapshotStore(root: root, label: "tiny", key: key, minimumTokens: 8)
+        }
+        let prompt = (0 ..< 700).map { ($0 * 577 + 11) % 500 }
+        func turn(_ store: SnapshotStore) async throws -> ([Int], Int) {
+            let generator = CachedPlainGenerator(model: model, prefixCache: PrefixCache(), disk: store)
+            var reply = [Int]()
+            let statistics = try generator.generate(
+                prompt: prompt, root: nil, checkpoints: [],
+                parameters: GenerateParameters(maxTokens: 4, temperature: 0), stopTokens: [],
+                isCancelled: { false }, onToken: { reply.append($0) })
+            await generator.shutdown()
+            return (reply, statistics.reusedPromptTokens)
+        }
+        let (cold, none) = try await turn(try store("a"))
+        #expect(none == 0)
+        #expect(try await turn(try store("a")).1 > 0)
+
+        // Cut both before the folder is listed and under a store that has listed it.
+        for isListed in [false, true] {
+            let listed = try store("a")
+            for file in Self.files(root) where file.lastPathComponent.contains(".rows.") {
+                let handle = try FileHandle(forWritingTo: file)
+                try handle.truncate(atOffset: try handle.seekToEnd() / 2)
+                try handle.close()
+            }
+            let (reply, reused) = try await turn(isListed ? listed : try store("a"))
+            #expect(reused == 0)
+            #expect(reply == cold)
+            #expect(try await turn(try store("a")).1 > 0)
+        }
+
+        // Other weights under the same name: the old folder goes.
+        #expect(try await turn(try store("b")).1 == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 1)
+
+        SnapshotStore.eraseAll(root: root)
+        #expect(Self.files(root).isEmpty)
+    }
+
+    /// Only the user can open the files, and the least recently used go over the limit.
+    @Test func snapshotsOnDiskArePrivateAndBounded() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let model = try Self.qwen4().1
+        let root = Self.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func run(_ seed: Int, limit: Int) async throws -> Int {
+            let generator = CachedPlainGenerator(
+                model: model, prefixCache: PrefixCache(),
+                disk: try SnapshotStore(
+                    root: root, label: "tiny", key: "a", byteLimit: limit, minimumTokens: 8))
+            let statistics = try generator.generate(
+                prompt: (0 ..< 700).map { ($0 * seed + 11) % 500 }, root: nil, checkpoints: [],
+                parameters: GenerateParameters(maxTokens: 2, temperature: 0), stopTokens: [],
+                isCancelled: { false }, onToken: { _ in })
+            await generator.shutdown()
+            return statistics.reusedPromptTokens
+        }
+        #expect(try await run(577, limit: 1 << 40) == 0)
+        let one = Self.sizes(root).values.reduce(0, +)
+        for file in Self.files(root) {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o600)
+        }
+        let limit = one * 3 / 2
+        #expect(try await run(331, limit: limit) == 0)
+        #expect(Self.sizes(root).values.reduce(0, +) <= limit)
+        #expect(try await run(331, limit: limit) > 0)
+        #expect(try await run(577, limit: limit) == 0)
+    }
+
+    private static func temporaryRoot() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: "feynt-prompts-\(UUID().uuidString)")
+    }
+
+    private static func files(_ root: URL) -> [URL] {
+        let all = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+        return (all?.allObjects as? [URL] ?? []).filter { $0.pathExtension == "safetensors" }
+    }
+
+    private static func sizes(_ root: URL) -> [String: Int] {
+        Dictionary(uniqueKeysWithValues: files(root).map { file in
+            let size = try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int
+            return (file.lastPathComponent, size ?? 0)
+        })
+    }
+
     @Test func cyrillicLettersOfAByteLevelVocabularyAreFound() {
         // A byte-level entry spells "о" as 0xD0 0xBE, "А" as 0xD0 0x90, "Э" as 0xD0 0xAD and
         // U+052F as 0xD4 0xAF; 0xD4 0xB0 is past the Cyrillic blocks.

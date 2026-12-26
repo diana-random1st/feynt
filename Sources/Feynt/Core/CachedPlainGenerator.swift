@@ -25,6 +25,12 @@ import MLXLMCommon
 ///   next turn renders differently, as the DFlash loop places it;
 /// - the end of the reply, since the next turn's prompt contains it.
 ///
+/// Qwen4 reads the prompt in chunks of 2048 and keeps the state at each of those places on the
+/// way, so they cost it nothing; another model stops its prefill at each. With a
+/// ``SnapshotStore`` the entries are also written to disk once the conversation pauses, and a
+/// prompt they cover further than memory does starts from there: after a restart or an idle
+/// unload the same 28k tokens come back in under a second instead of twenty.
+///
 /// Greedy decoding of a model the Metal decoder runs (Qwen4) decodes there: the prefill stops
 /// one token short and the decoder forwards the last token, then each next one, with the
 /// same tokens and caches as mlx. On repeated text it verifies a guess from the whole
@@ -51,6 +57,23 @@ final class CachedPlainGenerator: @unchecked Sendable {
     let prefixCache: PrefixCache
     /// System prompts, one per agent or chat that has been talking to this model lately.
     let rootCache = PrefixCache(slots: 2, byteLimit: 4 << 30)
+    /// The same entries on disk, for after a restart or an unload; nil when turned off.
+    private let disk: SnapshotStore?
+    /// Entries stored since the last write to `disk`, and which request each is of.
+    private var unsaved = [(tokens: [Int], isRoot: Bool, request: Int)]()
+    private var request = 0
+    /// Where `disk` is written, one write at a time.
+    private let saver = DispatchQueue(label: "feynt.prompt-cache", qos: .utility)
+    /// How long after a reply its entries are written: a tool call's next turn comes sooner
+    /// and replaces them.
+    private static let saveDelay: TimeInterval = 20
+
+    /// Qwen4's prompt tokens per forward.
+    private static let prefillStep = 2048
+    /// A message that starts closer than this to the restored entry gets none of its own.
+    private static let nearestCheckpoint = 32
+    /// How many tokens an entry on disk must save over the one in memory.
+    private static let nearestDiskEntry = 256
 
     /// Off with `FEYNT_METAL_DECODE=0`: the A/B switch against mlx's decode.
     private static let metalEnabled =
@@ -79,6 +102,8 @@ final class CachedPlainGenerator: @unchecked Sendable {
     /// Twice the snapshots the prefix cache keeps: an entry outlives its snapshot by a
     /// few turns at most.
     private static let headRoundsLimit = 16
+    /// More than both caches keep.
+    private static let unsavedLimit = 16
     // A disconnected client can leave its worker draining while the next request starts.
     private let generationLock = NSRecursiveLock()
     // Separate from `generationLock` so `clear()` from another thread (such as `unload()`) flags
@@ -97,10 +122,12 @@ final class CachedPlainGenerator: @unchecked Sendable {
 
     init(
         model: any LanguageModel, prefixCache: PrefixCache,
-        drafter: (any MTPDrafterModel)? = nil, draftExtraTokens: [Int] = []
+        drafter: (any MTPDrafterModel)? = nil, draftExtraTokens: [Int] = [],
+        disk: SnapshotStore? = nil
     ) {
         self.model = model
         self.prefixCache = prefixCache
+        self.disk = disk
         self.drafter = drafter
         self.draftExtraTokens = draftExtraTokens
     }
@@ -132,8 +159,18 @@ final class CachedPlainGenerator: @unchecked Sendable {
         }
     }
 
+    /// Builds what the first request would wait about 0.4 s for. Once the engine has finished
+    /// changing the model's layers.
+    func prepare() {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        guard Self.metalEnabled, !isClosed else { return }
+        metalDecoder?.prepare()
+    }
+
     /// Permanently stop this generator for model unload, waiting for any active worker thread
-    /// to finish draining GPU work and dropping all cached snapshots and Metal buffers.
+    /// to finish draining GPU work, writing the snapshots to disk and dropping them and all
+    /// Metal buffers.
     func shutdown() async {
         stateLock.withLock {
             closed = true
@@ -142,18 +179,61 @@ final class CachedPlainGenerator: @unchecked Sendable {
             }
         }
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
+            saver.async(qos: .userInitiated, flags: .enforceQoS) {
                 self.generationLock.lock()
+                let pending = self.takeUnsaved()
                 self.clearCaches()
                 self.generationLock.unlock()
+                self.disk?.write(pending)
                 continuation.resume()
             }
         }
     }
 
+    /// Writes the entries of the last requests to disk once no request has come for `delay`.
+    private func saveLater() {
+        guard disk != nil, !unsaved.isEmpty else { return }
+        let last = request
+        saver.asyncAfter(deadline: .now() + Self.saveDelay) { [weak self] in
+            // A request that is running saves after itself.
+            guard let self, self.generationLock.try() else { return }
+            let pending = self.request == last ? self.takeUnsaved() : []
+            self.generationLock.unlock()
+            self.disk?.write(pending)
+        }
+    }
+
+    /// What of `unsaved` is worth writing and still in memory: the system prompts, the last
+    /// request's entries, and the last entry of every other conversation. Under
+    /// `generationLock`; the write itself needs no lock.
+    private func takeUnsaved() -> [SnapshotStore.Pending] {
+        guard let disk, !unsaved.isEmpty else { return [] }
+        let taken = unsaved
+        unsaved.removeAll()
+        let wanted = taken.filter { entry in
+            entry.isRoot || entry.request == request
+                || !taken.contains {
+                    $0.tokens.count > entry.tokens.count && $0.tokens.starts(with: entry.tokens)
+                }
+        }
+        return disk.prepare(
+            wanted.compactMap { entry in
+                // A lookup leaves the prompt's last token out.
+                let cache = entry.isRoot ? rootCache : prefixCache
+                guard let held = cache.lookup(prompt: entry.tokens + [0]),
+                    held.tokenCount == entry.tokens.count
+                else { return nil }
+                let snapshot = SnapshotStore.Snapshot(
+                    tokenCount: held.tokenCount, target: held.target, drafter: held.drafter,
+                    context: held.context)
+                return (entry.tokens, snapshot, entry.isRoot)
+            })
+    }
+
     private func clearCaches() {
         prefixCache.clear()
         rootCache.clear()
+        unsaved.removeAll()
         headRounds.removeAll()
         metalStorage?.clear()
     }
@@ -202,8 +282,11 @@ final class CachedPlainGenerator: @unchecked Sendable {
                 defer { state = .idle }
                 return closed || state == .clearRequested
             }
-            if shouldClear { clearCaches() }
+            // `shutdown()` is waiting for the lock and clears after it has saved.
+            if shouldClear, !stateLock.withLock({ closed }) { clearCaches() }
+            saveLater()
         }
+        request += 1
         func cancelled() -> Bool {
             isCancelled() || stateLock.withLock { closed || state == .clearRequested }
         }
@@ -220,9 +303,20 @@ final class CachedPlainGenerator: @unchecked Sendable {
         var head: Qwen4ExpDraftState?
 
         // A conversation's own entries start at or past its root, so the root is only asked
-        // when they miss - each hit copies the caches.
-        let own = prefixCache.lookup(prompt: prompt)
-        if let restored = own ?? rootCache.lookup(prompt: prompt) {
+        // when they miss - each hit copies the caches, to generate into.
+        var own = prefixCache.lookup(prompt: prompt)
+        var rooted = own == nil ? rootCache.lookup(prompt: prompt) : nil
+        // A few hundred tokens are read again as fast as a snapshot is.
+        let inMemory = own?.tokenCount ?? rooted?.tokenCount ?? 0
+        if let read = disk?.load(prompt: prompt, longerThan: inMemory + Self.nearestDiskEntry) {
+            let held = read.snapshot
+            (read.isRoot ? rootCache : prefixCache).store(
+                tokens: Array(prompt[..<held.tokenCount]), target: held.target,
+                drafter: held.drafter, context: held.context)
+            own = read.isRoot ? nil : prefixCache.lookup(prompt: prompt)
+            rooted = read.isRoot ? rootCache.lookup(prompt: prompt) : nil
+        }
+        if let restored = own ?? rooted {
             cache = restored.target
             prefilled = restored.tokenCount
             statistics.reusedPromptTokens = restored.tokenCount
@@ -240,32 +334,31 @@ final class CachedPlainGenerator: @unchecked Sendable {
         }
 
         // The iterator forwards its whole input into the cache and samples one token it never
-        // feeds; the decoder's prefill reads the same chunks and the head's rows with them.
+        // feeds.
         func read(_ tokens: [Int]) throws {
-            if let heading, let state = head {
-                if try !heading.prefill(
-                    tokens: tokens, cache: cache, draft: state, prefill: parameters.prefill)
-                {
-                    head = nil
-                }
-            } else {
-                _ = try TokenIterator(
-                    input: Self.input(tokens), model: model, cache: cache, processor: nil,
-                    sampler: ArgMaxSampler(), prefill: parameters.prefill, maxTokens: 0)
-            }
+            _ = try TokenIterator(
+                input: Self.input(tokens), model: model, cache: cache, processor: nil,
+                sampler: ArgMaxSampler(), prefill: parameters.prefill, maxTokens: 0)
             eval(cache.flatMap(\.state))
         }
-        // An entry for `tokens`, which the cache holds, with the head's state beside it when
+        // An entry for `tokens`, which `held` holds, with the head's state beside it when
         // it holds a row for each of them but the last; and, for the conversation's own
         // entry, what the rounds on the head's drafts have learnt so far. A root is where
         // other conversations start.
-        func snapshot(_ tokens: [Int], root: Bool = false) {
+        func snapshot(
+            _ tokens: [Int], _ held: [KVCache], _ head: Qwen4ExpDraftState?, root: Bool = false
+        ) {
             let state = head.flatMap { $0.rows == tokens.count - 1 ? $0 : nil }
             let kept = state?.snapshot
             (root ? rootCache : prefixCache).store(
-                tokens: tokens, target: cache,
+                tokens: tokens, target: held,
                 drafter: kept?.caches.compactMap { $0 as? BaseKVCache } ?? [],
                 context: kept?.streams ?? MLXArray(0))
+            if disk != nil {
+                unsaved.removeAll { $0.tokens == tokens }
+                unsaved.append((tokens, root, request))
+                if unsaved.count > Self.unsavedLimit { unsaved.removeFirst() }
+            }
             guard !root else { return }
             headRounds.removeAll { $0.tokens == tokens }
             if kept != nil, let rounds = state?.rounds {
@@ -274,28 +367,71 @@ final class CachedPlainGenerator: @unchecked Sendable {
             }
         }
 
-        // Snapshots first, then the rest of the prompt: an entry cannot be trimmed back to a
-        // boundary afterwards, so the prefill is split at each one, and after each part the
-        // cache holds exactly the prompt up to `stop`.
+        // The entry short of the prompt's end waits for the first token: copying it takes 10-20
+        // ms that the reply does not need. Kept on every way out, also when none comes.
+        var waiting: (() -> Void)?
+        func keepWaiting() {
+            waiting?()
+            waiting = nil
+        }
+        defer { keepWaiting() }
+
+        let tail = prompt.count - DFlashSpeculativeGenerator.snapshotSlack
         var stops = checkpoints + [root].compactMap { $0 }
         if prompt.count >= DFlashSpeculativeGenerator.minimumCachedPrompt {
-            stops.append(prompt.count - DFlashSpeculativeGenerator.snapshotSlack)
+            // An entry this close to the one restored would save the next turn a few tokens,
+            // and splits this one's prefill: a message starts one token past the reply's end.
+            stops.removeAll { $0 != root && $0 - prefilled < Self.nearestCheckpoint && $0 >= prefilled }
+            stops.append(tail)
         }
-        for stop in Set(stops.filter { $0 > prefilled && $0 < prompt.count }).sorted() {
-            guard !cancelled() else { return statistics }
-            try read(Array(prompt[prefilled ..< stop]))
-            guard !cancelled() else { return statistics }
-            snapshot(Array(prompt[..<stop]), root: stop == root)
-            prefilled = stop
+        stops = Set(stops.filter { $0 > prefilled && $0 < prompt.count }).sorted()
+        if let metal = metalDecoder, prefilled < prompt.count - 1 {
+            // Qwen4 keeps the state at each boundary while it reads on, so the whole prompt
+            // but its last token is one prefill.
+            let from = prefilled
+            do {
+                let follows = try metal.prefill(
+                    tokens: Array(prompt[from ..< (prompt.count - 1)]), cache: cache, draft: head,
+                    checkpoints: stops.map { $0 - from },
+                    stepSize: parameters.prefill.stepSize ?? Self.prefillStep, isCancelled: cancelled
+                ) { kept in
+                    guard !cancelled() else { return }
+                    let stop = from + kept.count
+                    let keep = {
+                        snapshot(Array(prompt[..<stop]), kept.cache, kept.draft, root: stop == root)
+                    }
+                    // Only there is no chunk left to read, which would have to copy the caches
+                    // this holds.
+                    if stop == tail { waiting = keep } else { keep() }
+                }
+                if !follows { head = nil }
+            } catch is CancellationError {
+                return statistics
+            }
+            prefilled = prompt.count - 1
+        } else if metalDecoder == nil {
+            // Snapshots first, then the rest of the prompt: an entry cannot be trimmed back
+            // to a boundary afterwards, so the prefill is split at each one, and after each
+            // part the cache holds exactly the prompt up to `stop`.
+            for stop in stops {
+                guard !cancelled() else { return statistics }
+                try read(Array(prompt[prefilled ..< stop]))
+                guard !cancelled() else { return statistics }
+                snapshot(Array(prompt[..<stop]), cache, nil, root: stop == root)
+                prefilled = stop
+            }
         }
 
         var emitted: [Int] = []
         func hand(_ token: Int) -> Bool {
             guard !cancelled() else { return false }
             // The prefill is evaluated lazily and only waited on here, with the first token.
-            if emitted.isEmpty { statistics.prefillSeconds = Date().timeIntervalSince(start) }
+            if emitted.isEmpty {
+                statistics.prefillSeconds = Date().timeIntervalSince(start)
+            }
             emitted.append(token)
             onToken(token)
+            keepWaiting()
             return !stopTokens.contains(token) && !cancelled()
         }
 
@@ -306,10 +442,6 @@ final class CachedPlainGenerator: @unchecked Sendable {
         let greedy = parameters.temperature == 0 && parameters.processor() == nil
         if greedy, prefilled < prompt.count, let metal = metalDecoder {
             let last = prompt.count - 1
-            if prefilled < last {
-                guard !cancelled() else { return statistics }
-                try read(Array(prompt[prefilled ..< last]))
-            }
             guard !cancelled() else { return statistics }
             if Self.metalEnabled {
                 // Earlier occurrences can be in a prefix restored from a prior turn.
@@ -319,12 +451,14 @@ final class CachedPlainGenerator: @unchecked Sendable {
             }
             if statistics.metal == nil, !cancelled() {
                 head = nil
+                keepWaiting()
                 try decode(
                     Self.input([prompt[last]]), cache: cache, parameters: parameters,
                     isCancelled: cancelled, hand: hand)
             }
         } else if prefilled < prompt.count {
             head = nil
+            keepWaiting()
             try decode(
                 Self.input(Array(prompt[prefilled...])), cache: cache, parameters: parameters,
                 isCancelled: cancelled, hand: hand)
@@ -333,7 +467,7 @@ final class CachedPlainGenerator: @unchecked Sendable {
         statistics.seconds = Date().timeIntervalSince(start)
 
         if !emitted.isEmpty, Self.heldTokens(cache) == prompt.count + emitted.count, !cancelled() {
-            snapshot(prompt + emitted)
+            snapshot(prompt + emitted, cache, head)
         }
         return statistics
     }

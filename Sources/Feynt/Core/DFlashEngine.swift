@@ -111,7 +111,9 @@ actor DFlashEngine: InferenceEngine {
         // agent and a chat at once should not evict each other's.
         plain = CachedPlainGenerator(
             model: loaded.model, prefixCache: PrefixCache(slots: 8, byteLimit: 12 << 30),
-            drafter: head, draftExtraTokens: headTokens)
+            drafter: head, draftExtraTokens: headTokens,
+            disk: Self.snapshotStore(
+                model: modelDirectory, drafter: head == nil ? nil : drafterDirectory, adapter: adapterDirectory))
         // After the drafter: both loops swap the target's layers for the small-M kernel,
         // and a swap after the adapter would replace the adapted layers and drop it.
         // Qwen4 takes it inside the model, before the Metal decoder is built on the first
@@ -149,6 +151,21 @@ actor DFlashEngine: InferenceEngine {
             let limit = await ticket.start()
             wired = ticket
             AppLog.write(String(format: "wired limit %.1f GB", Double(limit) / 1e9))
+        }
+        plain?.prepare()
+    }
+
+    /// The prompts kept on disk for this model, nil when the setting is off or the folder
+    /// cannot be made: the engine works the same without them.
+    private static func snapshotStore(model: URL, drafter: URL?, adapter: URL?) -> SnapshotStore? {
+        guard AppSettings.keepsPromptsOnDisk else { return nil }
+        let label = [model.lastPathComponent, adapter?.lastPathComponent].compactMap { $0 }.joined(separator: "+")
+        do {
+            return try SnapshotStore(
+                label: label, key: SnapshotStore.key(directories: [model, drafter, adapter]))
+        } catch {
+            AppLog.write("prompt cache: no folder on disk: \(error.localizedDescription)")
+            return nil
         }
     }
 

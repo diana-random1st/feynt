@@ -107,6 +107,10 @@ struct SettingsView: View {
                 }
                 Text("Unloading releases the weights and clears the MLX cache.")
                     .font(.caption).foregroundStyle(.secondary)
+                Toggle("Keep recent prompts on disk", isOn: $settings.keepPromptsOnDisk)
+                Text("A conversation continues at once after a restart or an unload. Takes up to 10 GB, "
+                    + "only you can read it, and prompts unused for a week are removed. Turning this off removes them all.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let model = ModelCatalog.lowMemoryModel {
                     Picker("Low-memory mode", selection: $settings.lowMemoryMode) {
                         ForEach(LowMemoryMode.allCases) { mode in

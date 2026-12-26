@@ -39,10 +39,25 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(computerUse, forKey: "computerUse") }
     }
 
+    /// On by default: without it every conversation is read from its first token after a
+    /// restart or an idle unload. Turning it off removes what is on disk.
+    @Published var keepPromptsOnDisk: Bool {
+        didSet {
+            defaults.set(keepPromptsOnDisk, forKey: Self.keepPromptsKey)
+            if !keepPromptsOnDisk { SnapshotStore.eraseAll() }
+        }
+    }
+    private static let keepPromptsKey = "keepPromptsOnDisk"
+    /// For the engine, which asks off the main actor.
+    nonisolated static var keepsPromptsOnDisk: Bool {
+        (UserDefaults.standard.object(forKey: "keepPromptsOnDisk") as? Bool) ?? true
+    }
+
     init(defaults: UserDefaults = .standard, memory: Int64 = Paths.physicalMemoryBytes()) {
         self.defaults = defaults
         computerUse = defaults.bool(forKey: "computerUse")
         port = (defaults.object(forKey: "port") as? Int) ?? 19234
+        keepPromptsOnDisk = (defaults.object(forKey: Self.keepPromptsKey) as? Bool) ?? true
         idleTimeout = (defaults.object(forKey: "idleTimeout") as? Int) ?? 300
         thinkingByDefault = defaults.bool(forKey: "thinkingByDefault")
         maxTokens = (defaults.object(forKey: "maxTokens") as? Int) ?? 4096

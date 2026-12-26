@@ -201,6 +201,12 @@ Models live in `~/Library/Application Support/Feynt/models`.
   the last two agents on top. The memory is spent on purpose, so that the same prefill is
   never paid for twice. Every request logs a `plain:` line with how much of its prompt came
   from the cache, which is how a client that busts it gets noticed.
+- Prompt cache on disk (Qwen4): the same snapshots are kept in
+  `~/Library/Caches/com.random1st.feynt/prompts`, so a conversation read once is not read
+  again after an idle unload or a restart. At most 10 GB or a quarter of the free space,
+  whichever is less; what a week has not used is removed. The files hold what the
+  conversation said, in a form only this model reads, and are readable by your account only.
+  Settings turns it off.
 - Update checks: shortly after launch and once a day Feynt asks GitHub for the latest
   release, and if it is newer says so — a system notification once per version, and an
   "Update available" item at the top of the menu. It does not replace itself: Feynt is a
