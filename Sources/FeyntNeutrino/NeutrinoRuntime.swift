@@ -381,11 +381,12 @@ public final class NeutrinoRuntime: @unchecked Sendable {
         return draft
     }
 
-    /// Whether the text is mostly tokens outside the draft head's short vocabulary, as
-    /// Cyrillic is. The head then has to score the full one.
+    /// Whether the text is rich in tokens outside the draft head's short vocabulary, as
+    /// Cyrillic is. The head then has to score the full one. Fermion switches at 45%, which
+    /// Russian prose often misses; at 15% it takes about a tenth fewer passes.
     private var usesRareTokens: Bool {
         let recent = cached.suffix(32)
-        return recent.reduce(0) { $0 + (library.isCommon($1) ? 0 : 1) } * 100 > recent.count * 45
+        return recent.reduce(0) { $0 + (library.isCommon($1) ? 0 : 1) } * 100 > recent.count * 15
     }
 
     private func draftChain(
