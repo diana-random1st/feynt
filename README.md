@@ -412,6 +412,13 @@ none works, is told to finish after four commands and stopped after eight. A tur
 that way, or at `--max-turns`, gets one more request that asks for an answer with what
 the model already knows; a tool call made in it is not run.
 
+The first message of a session carries the list of files in the folder, or of its folders
+when there are more than 150 files. The model gets its own earlier reasoning back with
+each request, so it does not plan the task again after every tool result; any client can
+do the same by sending `reasoning_content` on assistant messages. After a command it is
+shown what the command changed in the files it knows, and an edit whose old text is off
+only by its indent is applied when exactly one place matches.
+
 Beyond the six tools it has its own files, under its own names: AGENTS.md, CLAUDE.md and
 `~/.claude/skills` are written for large cloud models, and a model this size does worse
 with them than without.

@@ -136,13 +136,12 @@ actor MLXEngine: InferenceEngine {
     ) async throws -> AsyncStream<EngineEvent> {
         guard let context else { throw EngineError.notLoaded }
 
-        let messages = ToolBridge.messages(from: turns)
         // Qwen's chat template reads `enable_thinking`; off by default because with thinking
         // on the model can spend the whole budget reasoning and return an empty answer.
         // A schema-constrained answer has to start at the first generated token, so it never
         // reasons first: the mask would hold the model to JSON inside its own think block.
-        let userInput = UserInput(
-            chat: messages, tools: options.tools,
+        let userInput = ToolBridge.userInput(
+            from: turns, tools: options.tools,
             additionalContext: options.thinkingContext(options.thinking && options.responseFormat == nil))
         let input = try await context.processor.prepare(input: userInput)
         try options.checkContext(promptTokens: input.text.tokens.size)

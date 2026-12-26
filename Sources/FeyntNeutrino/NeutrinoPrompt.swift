@@ -21,13 +21,15 @@ public struct NeutrinoMessage: Sendable {
     public var calls: [Call]
     public var toolCallID: String?
     public var toolName: String?
+    public var reasoning: String
 
-    public init(role: Role, content: String, calls: [Call] = [], toolCallID: String? = nil, toolName: String? = nil) {
+    public init(role: Role, content: String, calls: [Call] = [], toolCallID: String? = nil, toolName: String? = nil, reasoning: String = "") {
         self.role = role
         self.content = content
         self.calls = calls
         self.toolCallID = toolCallID
         self.toolName = toolName
+        self.reasoning = reasoning
     }
 }
 
@@ -107,7 +109,8 @@ public struct NeutrinoPrompt: Sendable, Equatable {
                     .first { $0.id == message.toolCallID }?.name ?? ""
                 add(NeutrinoToken.tool, name: name, NeutrinoToken.text, message.content)
             case .assistant:
-                if !message.content.isEmpty || message.calls.isEmpty {
+                if !message.reasoning.isEmpty { add(NeutrinoToken.model, NeutrinoToken.thinking, message.reasoning) }
+                if !message.content.isEmpty || (message.calls.isEmpty && message.reasoning.isEmpty) {
                     add(NeutrinoToken.model, NeutrinoToken.text, message.content)
                 }
                 for call in message.calls {

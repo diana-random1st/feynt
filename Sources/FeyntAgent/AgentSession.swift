@@ -360,6 +360,10 @@ public final class AgentSession {
     /// transcript stays well-formed, and the model keeps knowing what did run.
     @discardableResult
     public func send(_ text: String) async throws -> (answer: String, ending: Ending) {
+        // Small models open a task by listing the folder: the list saves them that request.
+        // It goes here and not into the system prompt, which stays the same between sessions.
+        var text = text
+        if messages.count == 1, let files = tools.overview() { text += "\n\n[feynt] " + files }
         messages.append(["role": "user", "content": text])
         var pending: [AgentToolCall] = []
         var made: Set<String> = []
@@ -455,6 +459,8 @@ public final class AgentSession {
                         ] as [String: Any]
                     }
                 }
+                // Without it the model plans the task again after every tool result.
+                if !current.reasoning.isEmpty { message["reasoning_content"] = current.reasoning }
                 messages.append(message)
                 guard !calls.isEmpty else { return (reply, .answered) }
                 pending = calls

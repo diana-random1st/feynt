@@ -251,7 +251,7 @@ struct EchoTool: AgentExtraTool {
         _ = try await session.send("go")
         let results = session.messages.filter { $0["role"] as? String == "tool" }.compactMap { $0["content"] as? String }
         #expect(results[0].contains("Stopped by the hook") && results[0].contains("no shell today"))
-        #expect(results[1].contains("1\tone") && results[1].contains("checked"))
+        #expect(results[1].hasPrefix("one") && results[1].contains("checked"))
         let seen = try String(contentsOf: root.appendingPathComponent("seen.json"), encoding: .utf8)
         #expect(seen.contains(#""tool":"bash""#) && seen.contains(#""command":"ls""#))
         #expect(approver.asked.isEmpty)

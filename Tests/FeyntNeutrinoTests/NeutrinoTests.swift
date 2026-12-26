@@ -77,6 +77,20 @@ private func reply(_ tokens: [Int32], _ tokenizer: NeutrinoTokenizer) -> [Neutri
         #expect(one.tokens.suffix(2) == [NeutrinoToken.model, NeutrinoToken.text])
     }
 
+    @Test func pastReasoningIsWrittenBeforeTheAnswer() throws {
+        let tokenizer = try tokenizer()
+        func prompt(_ reasoning: String, _ content: String) -> [Int32] {
+            NeutrinoPrompt(
+                messages: [.init(role: .user, content: "a"), .init(role: .assistant, content: content, reasoning: reasoning)],
+                toolsJSON: nil, effort: .low, tokenizer: tokenizer).tokens
+        }
+        let thought = [NeutrinoToken.model, NeutrinoToken.thinking] + tokenizer.encode("b") + [NeutrinoToken.endMessage]
+        let said = [NeutrinoToken.model, NeutrinoToken.text] + tokenizer.encode("c") + [NeutrinoToken.endMessage]
+        #expect(prompt("b", "c").suffix(thought.count + said.count + 1) == thought + said + [NeutrinoToken.endSampling])
+        #expect(prompt("b", "").suffix(thought.count + 1) == thought + [NeutrinoToken.endSampling])
+        #expect(prompt("", "c").contains(NeutrinoToken.thinking) == false)
+    }
+
     @Test func toolsAreWrittenAsTheModelLearnedThem() {
         let json = #"[{"type":"function","function":{"parameters":{"type":"object","a":1.0},"name":"f","description":"d"}}]"#
         #expect(

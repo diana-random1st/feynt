@@ -59,6 +59,36 @@ public final class AgentTools: @unchecked Sendable {
     let only: Set<String>?
 
     private let lock = NSLock()
+    /// Files the model has seen or written, as it last knew them.
+    private var known: [URL: String] = [:]
+    private func remember(_ url: URL, _ content: String) {
+        guard content.utf8.count < 400_000 else { return }
+        lock.withLock { known[url] = content }
+    }
+
+    /// What a command did to files the model knows; nil when it changed none of them.
+    private func changesByCommand() -> String? {
+        var parts: [String] = []
+        for (url, old) in lock.withLock({ known }).sorted(by: { $0.key.path < $1.key.path }) {
+            guard let now = try? content(of: url), now != old else { continue }
+            remember(url, now)
+            parts.append("\(workspace.display(url)):\n" + ShortDiff.text(old, now))
+        }
+        guard !parts.isEmpty else { return nil }
+        return "[feynt] The command changed these files. Check that the change is what you meant:\n"
+            + parts.joined(separator: "\n")
+    }
+
+    /// The files of the folder for the first message, or the folders when there are many.
+    func overview() -> String? {
+        let names = files().map { workspace.display($0) }.sorted()
+        guard !names.isEmpty else { return nil }
+        if names.count <= 150 { return "Files in the folder:\n" + names.joined(separator: "\n") }
+        var folders: [String: Int] = [:]
+        for name in names { folders[name.split(separator: "/").dropLast().prefix(2).joined(separator: "/"), default: 0] += 1 }
+        let shown = folders.sorted { $0.key < $1.key }.prefix(80).map { "\($0.key.isEmpty ? "." : $0.key)/ (\($0.value) files)" }
+        return "The folder has \(names.count) files, in:\n" + shown.joined(separator: "\n")
+    }
     private var always: Set<ApprovalKind> = []
     private var running: Sandbox.Running?
 
@@ -135,7 +165,7 @@ public final class AgentTools: @unchecked Sendable {
     public static let definitions: [[String: Any]] = [
         function(
             "read_file",
-            "Read a text file; lines come numbered. Long files: pass offset and limit. An image file is shown "
+            "Read a text file as it is. Long files: pass offset and limit. An image file is shown "
                 + "to you when you can see images.",
             ["path": string("File path, relative to the working folder"),
              "offset": integer("First line to read, from 1"), "limit": integer("How many lines, default 400")],
@@ -283,8 +313,9 @@ public final class AgentTools: @unchecked Sendable {
             throw Failure(message: "\(workspace.display(url)) has \(lines.count) lines; offset \(offset) is past the end")
         }
         let end = min(offset - 1 + limit, lines.count)
-        var body = lines[(offset - 1) ..< end].enumerated()
-            .map { "\(offset + $0.offset)\t\($0.element)" }.joined(separator: "\n")
+        // Without line numbers: they cost a fifth of the tokens of a file, and no tool takes one.
+        var body = lines[(offset - 1) ..< end].joined(separator: "\n")
+        remember(url, content)
         if end < lines.count { body += "\n(\(lines.count - end) more lines; read on with offset \(end + 1))" }
         return ToolOutcome(
             text: Self.clipped(body), isError: false, note: "\(end - offset + 1) of \(lines.count) lines")
@@ -389,6 +420,10 @@ public final class AgentTools: @unchecked Sendable {
             for (index, edit) in edits.enumerated() {
                 let label = edits.count == 1 ? "old_text" : "old_text of edit \(index + 1)"
                 let count = content.components(separatedBy: edit.old).count - 1
+                if count == 0, let (range, new) = Self.looseMatch(edit.old, edit.new, in: content) {
+                    found.append((range, new, index + 1))
+                    continue
+                }
                 guard count == 1, let range = content.range(of: edit.old) else {
                     throw Failure(
                         message: count == 0
@@ -421,7 +456,9 @@ public final class AgentTools: @unchecked Sendable {
         // The user took a while to answer: the path is checked and the file read again, so
         // neither a folder swapped for a link nor their own edit in between is written over.
         guard try writable(path) == url else { throw Failure(message: "\(name) moved while waiting for approval") }
-        try Data(try edited().utf8).write(to: url, options: .atomic)
+        let result = try edited()
+        try Data(result.utf8).write(to: url, options: .atomic)
+        remember(url, result)
         return ToolOutcome(
             text: edits.count == 1 ? "Edited \(name)." : "Edited \(name): \(edits.count) changes.", isError: false,
             note: "edited")
@@ -444,6 +481,7 @@ public final class AgentTools: @unchecked Sendable {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(content.utf8).write(to: url, options: .atomic)
+        remember(url, content)
         return ToolOutcome(
             text: "\(exists ? "Replaced" : "Created") \(name).", isError: false,
             note: exists ? "replaced" : "created")
@@ -467,8 +505,9 @@ public final class AgentTools: @unchecked Sendable {
         let status = outcome.timedOut
             ? "stopped after \(Int(sandbox.timeout)) s" : "exit \(outcome.status)"
         let closed = !sandbox.network && Self.wantsNetwork(command)
+        let changes = changesByCommand().map { "\n" + $0 } ?? ""
         return ToolOutcome(
-            text: Self.clipped(body) + "\n[\(status)]" + (closed ? "\n" + Self.noNetworkNote : ""),
+            text: Self.clipped(body) + "\n[\(status)]" + changes + (closed ? "\n" + Self.noNetworkNote : ""),
             isError: outcome.status != 0 || outcome.timedOut,
             note: closed ? status + ", no network" : status)
     }
@@ -507,6 +546,39 @@ public final class AgentTools: @unchecked Sendable {
             let content = String(data: data, encoding: .utf8)
         else { throw Failure(message: "\(name) is not a UTF-8 text file") }
         return content
+    }
+
+    /// The one run of whole lines equal to `old` but for spaces at the ends of lines, or for
+    /// one indent all of them lack, which `new` then gets too. Nil when there is none or more.
+    static func looseMatch(_ old: String, _ new: String, in content: String) -> (Range<String.Index>, String)? {
+        func indent(_ line: Substring) -> Substring { line.prefix { $0 == " " || $0 == "\t" } }
+        func trimmed(_ line: Substring) -> String { String(line).trimmingCharacters(in: .whitespaces) }
+        var wanted = old.split(separator: "\n", omittingEmptySubsequences: false)
+        let endsLine = wanted.count > 1 && wanted.last!.isEmpty
+        if endsLine { wanted.removeLast() }
+        guard wanted.contains(where: { !trimmed($0).isEmpty }) else { return nil }
+        let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count >= wanted.count else { return nil }
+        var hits: [(Int, String)] = []
+        start: for start in 0 ... lines.count - wanted.count {
+            var added: String?
+            for (offset, line) in wanted.enumerated() {
+                let have = lines[start + offset]
+                guard trimmed(have) == trimmed(line) else { continue start }
+                if trimmed(line).isEmpty { continue }
+                guard indent(have).hasSuffix(indent(line)) else { continue start }
+                let extra = String(indent(have).dropLast(indent(line).count))
+                if let added, added != extra { continue start }
+                added = extra
+            }
+            hits.append((start, added ?? ""))
+        }
+        guard hits.count == 1, let (start, extra) = hits.first else { return nil }
+        let end = lines[start + wanted.count - 1].endIndex
+        let shifted = new.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.isEmpty ? "" : extra + $0 }.joined(separator: "\n")
+        let upper = endsLine && end < content.endIndex ? content.index(after: end) : end
+        return (lines[start].startIndex ..< upper, shifted)
     }
 
     /// The line each occurrence of `text` starts on.

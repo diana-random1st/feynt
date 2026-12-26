@@ -58,7 +58,7 @@ final class SubagentModel: @unchecked Sendable {
         #expect(model.requests[0].tools.sorted() == ["grep", "list_files", "read_file"])
         // Its own conversation: the task alone, after its own prompt.
         let first = model.requests[0].messages
-        #expect(first.count == 2 && first[1]["content"] as? String == "Where is limit set and to what?")
+        #expect(first.count == 2 && (first[1]["content"] as? String)?.hasPrefix("Where is limit set and to what?") == true)
         #expect((first[0]["content"] as? String)?.contains("cannot change files") == true)
         // The grep ran in the folder and its result reached the second request.
         let result = model.requests[1].messages.last?["content"] as? String ?? ""

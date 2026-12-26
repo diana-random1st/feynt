@@ -65,6 +65,53 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         try? String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
     }
 
+    // MARK: - What the model is told
+
+    @Test func aCommandThatChangesAKnownFileShowsTheChange() async throws {
+        try write("a.txt", "one\ntwo\nthree\n")
+        try write("other.txt", "one\n")
+        let (tools, _) = tools(auto: .all)
+        _ = await tools.run("read_file", argumentsJSON: json(["path": "a.txt"]))
+        let changed = await tools.run("bash", argumentsJSON: json(["command": "printf 'one\\n2\\nthree\\n' > a.txt; echo x > other.txt"]))
+        #expect(changed.text.contains("a.txt:\n one\n-two\n+2\n three"))
+        #expect(!changed.text.contains("other.txt"))
+        let quiet = await tools.run("bash", argumentsJSON: json(["command": "true"]))
+        #expect(!quiet.text.contains("a.txt"))
+    }
+
+    @Test func anEditMatchesPastAnIndentButOnlyInOnePlace() async throws {
+        try write("a.py", "def f():\n    if x:\n        go()\n")
+        try write("b.py", "  go()\n    go()\n")
+        let (tools, _) = tools(auto: .all)
+        let one = await tools.run("edit_file", argumentsJSON: json(["path": "a.py", "old_text": "if x:\n    go()", "new_text": "if y:\n    stop()"]))
+        #expect(!one.isError)
+        #expect(read("a.py") == "def f():\n    if y:\n        stop()\n")
+        let two = await tools.run("edit_file", argumentsJSON: json(["path": "b.py", "old_text": "go() ", "new_text": "stop()"]))
+        #expect(two.isError)
+        #expect(read("b.py") == "  go()\n    go()\n")
+    }
+
+    @Test func theFirstMessageListsTheFilesAndReasoningGoesBack() async throws {
+        try write("src/sum.py", "x = 1\n")
+        var requests: [[[String: Any]]] = []
+        let (tools, _) = tools()
+        let session = AgentSession(tools: tools, maxTurns: 5, output: SilentOutput()) { messages, _ in
+            requests.append(messages)
+            let first = requests.count == 1
+            return AsyncThrowingStream { continuation in
+                if first { continuation.yield(.reasoning("Look at sum.py.")) } else { continuation.yield(.text("Done.")) }
+                let call = AgentToolCall(id: "c1", name: "read_file", argumentsJSON: #"{"path":"src/sum.py"}"#)
+                continuation.yield(.finished(first ? [call] : [], AgentUsage()))
+                continuation.finish()
+            }
+        }
+        _ = try await session.send("go")
+        _ = try await session.send("again")
+        #expect((requests[0][1]["content"] as? String)?.contains("src/sum.py") == true)
+        #expect(requests[1][2]["reasoning_content"] as? String == "Look at sum.py.")
+        #expect(requests[2].last?["content"] as? String == "again")
+    }
+
     // MARK: - Approval
 
     @Test func anApprovedEditChangesTheFile() async throws {
@@ -292,11 +339,11 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         #expect(read("m.txt") == "a = 1\nb = 2\nc = 3\nd = 40\n")
     }
 
-    @Test func readingNumbersLinesAndPages() async throws {
+    @Test func readingPagesThroughAFile() async throws {
         try write("a.txt", (1 ... 10).map { "line \($0)" }.joined(separator: "\n"))
         let (tools, _) = tools()
         let page = await tools.run("read_file", argumentsJSON: json(["path": "a.txt", "offset": 3, "limit": 2]))
-        #expect(page.text == "3\tline 3\n4\tline 4\n(6 more lines; read on with offset 5)")
+        #expect(page.text == "line 3\nline 4\n(6 more lines; read on with offset 5)")
         let past = await tools.run("read_file", argumentsJSON: json(["path": "a.txt", "offset": 99]))
         #expect(past.isError)
     }

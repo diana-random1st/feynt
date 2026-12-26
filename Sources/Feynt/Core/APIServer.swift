@@ -535,13 +535,15 @@ private struct ChatRequest {
             // result can legitimately be an empty string — dropping either would erase a
             // step of the agent loop, so only a contentless plain turn is skipped. A turn
             // that is only a picture is a question too.
+            let reasoning = role == .assistant
+                ? entry["reasoning_content"] as? String ?? entry["reasoning"] as? String ?? "" : ""
             guard let content = Self.text(from: entry["content"])
-                ?? ((!calls.isEmpty || role == .tool || !images.isEmpty) ? "" : nil)
+                ?? ((!calls.isEmpty || !reasoning.isEmpty || role == .tool || !images.isEmpty) ? "" : nil)
             else { return nil }
             return EngineTurn(
                 role: role, content: content, toolCalls: calls,
                 toolCallID: entry["tool_call_id"] as? String,
-                toolName: entry["name"] as? String, images: role == .user ? images : [])
+                toolName: entry["name"] as? String, images: role == .user ? images : [], reasoning: reasoning)
         }
         self.imageError = imageError
         guard !turns.isEmpty else { return nil }

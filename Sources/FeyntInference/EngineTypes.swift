@@ -9,6 +9,9 @@ public struct EngineTurn: Sendable, Equatable {
     public enum Role: String, Sendable { case system, user, assistant, tool }
     public let role: Role
     public let content: String
+    /// What the model reasoned before this assistant turn. The templates of reasoning models
+    /// render it back, so a tool round continues the plan instead of making it again.
+    public var reasoning: String = ""
     /// Calls this assistant turn asked for, as `(name, JSON arguments)`; empty otherwise.
     public var toolCalls: [EngineToolCall] = []
     /// For a `.tool` turn: the call it answers, and the tool's name.
@@ -19,7 +22,7 @@ public struct EngineTurn: Sendable, Equatable {
 
     public init(
         role: Role, content: String, toolCalls: [EngineToolCall] = [],
-        toolCallID: String? = nil, toolName: String? = nil, images: [Data] = []
+        toolCallID: String? = nil, toolName: String? = nil, images: [Data] = [], reasoning: String = ""
     ) {
         self.role = role
         self.content = content
@@ -27,6 +30,7 @@ public struct EngineTurn: Sendable, Equatable {
         self.toolCallID = toolCallID
         self.toolName = toolName
         self.images = images
+        self.reasoning = reasoning
     }
 }
 

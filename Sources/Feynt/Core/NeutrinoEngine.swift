@@ -164,7 +164,7 @@ actor NeutrinoEngine: InferenceEngine {
         return NeutrinoMessage(
             role: role, content: turn.content,
             calls: turn.toolCalls.map { .init(id: $0.id, name: $0.name, argumentsJSON: $0.argumentsJSON) },
-            toolCallID: turn.toolCallID, toolName: turn.toolName)
+            toolCallID: turn.toolCallID, toolName: turn.toolName, reasoning: turn.reasoning)
     }
 
     private static func stats(_ stats: NeutrinoStats, speculative: Bool) -> GenerationStats {

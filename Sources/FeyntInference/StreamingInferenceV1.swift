@@ -181,7 +181,7 @@ public actor StreamingInferenceV1 {
         guard requests[requestID] == nil else { throw Failure.duplicateRequest(requestID) }
         guard options.maxTokens > 0, !turns.isEmpty else { throw Failure.invalidRequest }
         guard !turns.contains(where: { !$0.images.isEmpty }) else { throw Failure.imagesUnsupported }
-        let messages = DefaultMessageGenerator().generate(messages: ToolBridge.messages(from: turns))
+        let messages = ToolBridge.templateMessages(from: turns)
         // Qwen4's template raises on an effort beside `enable_thinking=false`.
         var templateContext: [String: any Sendable] = ["enable_thinking": options.thinking]
         if options.thinking, let effort = options.reasoningEffort { templateContext["reasoning_effort"] = effort }

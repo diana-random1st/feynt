@@ -54,6 +54,30 @@ package enum ToolBridge {
         }
     }
 
+    /// The same turns as the raw messages a template reads, with past reasoning in place.
+    package static func templateMessages(from turns: [EngineTurn]) -> [Message] {
+        let messages = DefaultMessageGenerator().generate(messages: messages(from: turns))
+        return zip(messages, turns).map { message, turn in
+            guard turn.role == .assistant, !turn.reasoning.isEmpty else { return message }
+            var message = message
+            message["reasoning_content"] = turn.reasoning
+            return message
+        }
+    }
+
+    /// What an engine's processor is given. Pictures need the structured form, which has no
+    /// public place for reasoning, so a conversation with pictures goes without it.
+    package static func userInput(
+        from turns: [EngineTurn], tools: [ToolSpec]?, additionalContext: [String: any Sendable]?
+    ) -> UserInput {
+        let plain = turns.allSatisfy(\.images.isEmpty)
+        guard plain, turns.contains(where: { !$0.reasoning.isEmpty }) else {
+            return UserInput(chat: messages(from: turns), tools: tools, additionalContext: additionalContext)
+        }
+        return UserInput(
+            messages: templateMessages(from: turns), tools: tools, additionalContext: additionalContext)
+    }
+
     /// The template renders arguments from a dictionary, so the JSON text the client sent is
     /// decoded here rather than passed through. Unparseable arguments become an empty object:
     /// dropping the call would silently rewrite the conversation's history.

@@ -41,6 +41,15 @@ private let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP
         #expect(messages.map(\.images.count) == [0, 1, 0])
     }
 
+    @Test func pastReasoningReachesTheChatTemplate() throws {
+        let messages = ToolBridge.templateMessages(from: [
+            EngineTurn(role: .user, content: "q"),
+            EngineTurn(role: .assistant, content: "a", reasoning: "because"),
+            EngineTurn(role: .assistant, content: "b"),
+        ])
+        #expect(messages.map { $0["reasoning_content"] as? String } == [nil, "because", nil])
+    }
+
     @Test func aChatMessageCarriesItsImagesIntoTheTurn() throws {
         let png = try ImageInput.decode(base64: pixel)
         let message = ChatMessage(role: .user, text: "look", images: [png])
