@@ -79,21 +79,114 @@ public final class AgentTools: @unchecked Sendable {
             + parts.joined(separator: "\n")
     }
 
-    /// The files of the folder for the first message, or the folders when there are many.
-    func overview() -> String? {
-        let names = files().map { workspace.display($0) }.sorted()
+    /// The files of the folder for the first message, or the folders when there are many, with
+    /// what the source files define.
+    func overview(task: String = "") -> String? {
+        let files = files()
+        let names = files.map { workspace.display($0) }.sorted()
         guard !names.isEmpty else { return nil }
-        if names.count <= 150 { return "Files in the folder:\n" + names.joined(separator: "\n") }
+        let map = codeMap(files, task: task, mentionedOnly: names.count > 150)
+        let legend = "with the functions and types they define and the line of each"
+        if names.count <= 150 {
+            return "Files in the folder\(map.isEmpty ? "" : ", " + legend):\n"
+                + names.map { name in map[name].map { "\(name): \($0)" } ?? name }.joined(separator: "\n")
+        }
         var folders: [String: Int] = [:]
         for name in names { folders[name.split(separator: "/").dropLast().prefix(2).joined(separator: "/"), default: 0] += 1 }
         let shown = folders.sorted { $0.key < $1.key }.prefix(80).map { "\($0.key.isEmpty ? "." : $0.key)/ (\($0.value) files)" }
-        return "The folder has \(names.count) files, in:\n" + shown.joined(separator: "\n")
+        var text = "The folder has \(names.count) files, in:\n" + shown.joined(separator: "\n")
+        if !map.isEmpty {
+            text += "\nFiles the task mentions, \(legend):\n"
+                + map.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: "\n")
+        }
+        return text
     }
+
+    /// What `read` makes of the source files of the folder, as many as are worth it for a hint.
+    /// Several at a time, and with `names` only the files that hold one of them or that
+    /// `always` picks: thousands of files one after another held the first message for seconds.
+    private func sources<Result: Sendable>(
+        _ files: [URL], holding names: [String]? = nil, always: (URL) -> Bool = { _ in false },
+        _ read: @Sendable (URL, String) -> Result?
+    ) -> [Result] {
+        let candidates = Array(files.lazy.filter { CodeMap.isSource($0) }.prefix(CodeMap.maximumFiles))
+        let needles = names?.map { Data($0.utf8) }
+        let picked = candidates.map(always)
+        var found = [Result?](repeating: nil, count: candidates.count)
+        found.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let slots = buffer
+            DispatchQueue.concurrentPerform(iterations: candidates.count) { index in
+                let url = candidates[index]
+                guard Self.size(of: url) <= CodeMap.largestFile else { return }
+                if let needles, !picked[index] {
+                    guard let data = FileManager.default.contents(atPath: url.path),
+                        needles.contains(where: { data.range(of: $0) != nil })
+                    else { return }
+                }
+                slots[index] = (try? self.content(of: url)).flatMap { read(url, $0) }
+            }
+        }
+        return found.compactMap { $0 }
+    }
+
+    private func codeMap(_ files: [URL], task: String, mentionedOnly: Bool) -> [String: String] {
+        let words = CodeMap.words(of: task)
+        let defined = sources(
+            files, holding: mentionedOnly ? Array(words) : nil,
+            always: { CodeMap.mentions(task, words: words, path: $0.path) }
+        ) { url, text -> (path: String, definitions: [CodeMap.Definition])? in
+            let path = self.workspace.display(url)
+            let definitions = CodeMap.definitions(in: text, extension: url.pathExtension)
+            if mentionedOnly, !CodeMap.mentions(task, words: words, path: path),
+                !definitions.contains(where: { words.contains($0.name) })
+            { return nil }
+            return (path, definitions)
+        }
+        return CodeMap.choose(defined, task: task)
+    }
+
+    /// Where else the functions and types this change touched are used; nil when nowhere new.
+    private func otherUses(_ url: URL, old: String, new: String) -> String? {
+        guard CodeMap.isSource(url) else { return nil }
+        let names = CodeMap.changed(old: old, new: new, extension: url.pathExtension).filter { $0.count >= 4 }.prefix(5)
+        guard !names.isEmpty else { return nil }
+        let sources = sources(files(), holding: Array(names)) { (url: $0, text: $1) }
+        var places: [String] = []
+        for name in names {
+            let word = try! NSRegularExpression(pattern: "\\b\(name)\\b")
+            var uses: [(place: String, key: String)] = []
+            var definitions = 0
+            for (file, text) in sources where text.contains(name) {
+                let path = workspace.display(file)
+                let own = CodeMap.bodies(text, file.pathExtension).filter { $0.name == name }
+                definitions += own.count
+                for (index, line) in text.components(separatedBy: "\n").enumerated() {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    guard !["import ", "from ", "//", "#"].contains(where: trimmed.hasPrefix),
+                        !own.contains(where: { $0.lines.contains(index + 1) }),
+                        word.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+                    else { continue }
+                    uses.append(("\(path):\(index + 1): \(trimmed.prefix(160))", "\(path) \(trimmed)"))
+                }
+            }
+            // Defined twice, a name does not say whose use a line is.
+            guard definitions <= 1 else { continue }
+            for use in uses where places.count < 8 && lock.withLock({ named.insert(use.key).inserted }) {
+                places.append(use.place)
+            }
+        }
+        guard !places.isEmpty else { return nil }
+        return "[feynt] What you changed is also used here; check that it still fits:\n" + places.joined(separator: "\n")
+    }
+    /// The uses already named to the model.
+    private var named: Set<String> = []
     private var always: Set<ApprovalKind> = []
     private var running: Sandbox.Running?
 
     public static let resultLimit = 16_000
     static let maximumMatches = 100
+    /// A source file longer than this is read in part unless the model asks for lines.
+    static let wholeFileLines = 200
     static let maximumFiles = 300
 
     public init(
@@ -308,7 +401,12 @@ public final class AgentTools: @unchecked Sendable {
         // The newline that ends the file does not start another line.
         if lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
         let offset = max((arguments["offset"] as? Int) ?? 1, 1)
-        let limit = min(max((arguments["limit"] as? Int) ?? 400, 1), 2000)
+        // Reading whole long files is half of what a slow model waits for: the start of one and
+        // an outline of the rest let it read on where it needs to.
+        let outline = arguments["offset"] == nil && arguments["limit"] == nil
+            && lines.count > Self.wholeFileLines
+            ? CodeMap.definitions(in: content, extension: url.pathExtension).filter { $0.line > Self.wholeFileLines } : []
+        let limit = min(max((arguments["limit"] as? Int) ?? (outline.isEmpty ? 400 : Self.wholeFileLines), 1), 2000)
         guard offset <= max(lines.count, 1) else {
             throw Failure(message: "\(workspace.display(url)) has \(lines.count) lines; offset \(offset) is past the end")
         }
@@ -316,6 +414,14 @@ public final class AgentTools: @unchecked Sendable {
         // Without line numbers: they cost a fifth of the tokens of a file, and no tool takes one.
         var body = lines[(offset - 1) ..< end].joined(separator: "\n")
         remember(url, content)
+        if !outline.isEmpty {
+            // Clipped before the outline is added, or that would be cut away.
+            let names = CodeMap.choose([(path: "", definitions: outline)], task: "")[""] ?? ""
+            return ToolOutcome(
+                text: Self.clipped(body) + "\n(\(lines.count - end) more lines, which define: \(names). "
+                    + "Read the ones you need with offset and limit.)",
+                isError: false, note: "\(end) of \(lines.count) lines")
+        }
         if end < lines.count { body += "\n(\(lines.count - end) more lines; read on with offset \(end + 1))" }
         return ToolOutcome(
             text: Self.clipped(body), isError: false, note: "\(end - offset + 1) of \(lines.count) lines")
@@ -457,10 +563,12 @@ public final class AgentTools: @unchecked Sendable {
         // neither a folder swapped for a link nor their own edit in between is written over.
         guard try writable(path) == url else { throw Failure(message: "\(name) moved while waiting for approval") }
         let result = try edited()
+        let before = try self.content(of: url)
         try Data(result.utf8).write(to: url, options: .atomic)
         remember(url, result)
+        let uses = otherUses(url, old: before, new: result).map { "\n" + $0 } ?? ""
         return ToolOutcome(
-            text: edits.count == 1 ? "Edited \(name)." : "Edited \(name): \(edits.count) changes.", isError: false,
+            text: (edits.count == 1 ? "Edited \(name)." : "Edited \(name): \(edits.count) changes.") + uses, isError: false,
             note: "edited")
     }
 
@@ -480,10 +588,12 @@ public final class AgentTools: @unchecked Sendable {
         guard try writable(path) == url else { throw Failure(message: "\(name) moved while waiting for approval") }
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let before = exists ? try? self.content(of: url) : nil
         try Data(content.utf8).write(to: url, options: .atomic)
         remember(url, content)
+        let uses = before.flatMap { otherUses(url, old: $0, new: content) }.map { "\n" + $0 } ?? ""
         return ToolOutcome(
-            text: "\(exists ? "Replaced" : "Created") \(name).", isError: false,
+            text: "\(exists ? "Replaced" : "Created") \(name)." + uses, isError: false,
             note: exists ? "replaced" : "created")
     }
 

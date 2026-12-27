@@ -199,6 +199,11 @@ public final class AgentSession {
         return call.name + "\u{0}" + (arguments ?? call.argumentsJSON)
     }
 
+    /// Qwen4 added a tariff mode to one function, and the one next to it that also switches on
+    /// the mode raised an error; its own check had not gone that way.
+    private static let newValueRule = "\n- When you add a new value, kind, mode or case, find every place that handles the "
+        + "existing ones and make each of them handle the new one too."
+
     /// Whether the network is open is not said here but by the command that needed it: the
     /// user can open it mid-session, and a prompt that changed would cost the cached prefix.
     static func systemPrompt(
@@ -217,7 +222,7 @@ public final class AgentSession {
         - Make the smallest change that does the task, and leave the tests as they are unless \
         the task is about them. Use edit_file for a change inside a file, with all of that \
         file's changes in one call; each old_text must be copied exactly from the file and be \
-        unique in it.
+        unique in it.\(Self.newValueRule)
         - After changing code, run the project's tests or build with bash when it has them, \
         and fix what you broke. When they cannot run here, do not look for another way to \
         check: finish, and say it was not checked.
@@ -363,7 +368,7 @@ public final class AgentSession {
         // Small models open a task by listing the folder: the list saves them that request.
         // It goes here and not into the system prompt, which stays the same between sessions.
         var text = text
-        if messages.count == 1, let files = tools.overview() { text += "\n\n[feynt] " + files }
+        if messages.count == 1, let files = tools.overview(task: text) { text += "\n\n[feynt] " + files }
         messages.append(["role": "user", "content": text])
         var pending: [AgentToolCall] = []
         var made: Set<String> = []

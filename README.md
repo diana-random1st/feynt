@@ -413,7 +413,11 @@ that way, or at `--max-turns`, gets one more request that asks for an answer wit
 the model already knows; a tool call made in it is not run.
 
 The first message of a session carries the list of files in the folder, or of its folders
-when there are more than 150 files. The model gets its own earlier reasoning back with
+when there are more than 150 files, with the functions and types the source files define
+and the line of each (Swift, Python, JavaScript, TypeScript, Go, Rust, Java and Kotlin; the
+files the task mentions come first, up to 6,000 characters). A source file longer than 200
+lines is read as its first 200 and an outline of the rest, unless the model asks for lines.
+After an edit the model is shown where else the functions and types it changed are used. The model gets its own earlier reasoning back with
 each request, so it does not plan the task again after every tool result; any client can
 do the same by sending `reasoning_content` on assistant messages. After a command it is
 shown what the command changed in the files it knows, and an edit whose old text is off
