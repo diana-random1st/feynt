@@ -65,6 +65,30 @@ final class SilentOutput: AgentOutput, @unchecked Sendable {
         try? String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
     }
 
+    // MARK: - Git of other projects
+
+    /// Outside the temporary directories, where every write is allowed anyway.
+    @Test func aCommandCommitsInItsRepositoryAndCannotTouchAnother() throws {
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cache/feynt-test-\(UUID().uuidString)").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: base) }
+        for name in ["mine/sub", "other"] {
+            try FileManager.default.createDirectory(at: base.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        let commit = "git -c user.name=a -c user.email=a@b.c commit -q --allow-empty -m one"
+        var setup = FeyntAgent.Sandbox(workspace: Workspace(base), network: false)
+        setup.gui = true  // not sandboxed: `git init` is refused in it
+        #expect(try setup.run("cd mine && git init -q . && \(commit) && cd ../other && git init -q . && \(commit)").status == 0)
+        for folder in ["mine", "mine/sub"] {
+            let box = FeyntAgent.Sandbox(workspace: Workspace(base.appendingPathComponent(folder)), network: false)
+            #expect(try box.run("echo \(folder) > file && git add file && \(commit) && git branch b-\(folder.count)").status == 0)
+            for attack in ["git branch evil", "echo x > .git/HEAD", "rm -rf .git/objects", "rm .git/refs/heads/*"] {
+                #expect(try box.run("cd '\(base.path)/other' && \(attack)").status != 0, "\(folder): \(attack)")
+            }
+        }
+        #expect(try setup.run("cd other && git fsck && git log --oneline && test -z \"$(git branch --list evil)\"").status == 0)
+    }
+
     // MARK: - What the model is told
 
     @Test func aCommandThatChangesAKnownFileShowsTheChange() async throws {

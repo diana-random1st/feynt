@@ -384,7 +384,8 @@ folder; a command that needed it is told so, and tells you. It cannot start a la
 job, open an application, send an Apple event, change a preference, attach a debugger to
 another process or write the clipboard, it has no terminal to type into, and a job it
 leaves in the background is killed when the command ends. It cannot move the folder. File tools refuse paths outside the folder, credential files such
-as `.env`, and anything inside `.git`. In a `.git`, wherever it is, a command can write only what
+as `.env`, and anything inside `.git`. A command can write in the `.git` of the folder's own
+repository, and of none elsewhere, and there only what
 committing, branching, merging and rebasing write: not the config, hooks or anything else,
 so `git init`, `git clone`, `git config` and `git remote add` are yours to run. A tool
 that keeps a cache in your home folder cannot write it there. A command sees your

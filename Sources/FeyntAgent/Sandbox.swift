@@ -94,15 +94,19 @@ public struct Sandbox: Sendable {
         // theme included - asks it for a status, outside the sandbox, and a repository has
         // many doors to its config: `config`, `commondir`, `modules`, a `gitdir:` pointer. So
         // a `.git` at any depth is closed whole, and only what committing, branching, merging
-        // and rebasing write is opened again. Everywhere, not only in the folder: a repository
-        // in a subfolder can be moved to the temporary directory, changed there and moved back.
+        // and rebasing write is opened again. In the temporary directories too: a repository in
+        // a subfolder can be moved there, changed and moved back. Nowhere else but in the
+        // repository the folder is in: opened everywhere, a command could wipe the history of
+        // every other project of the user.
+        let places = ([root, "/private/tmp", "/private/var/folders"] + [Self.repository(around: root)].compactMap { $0 })
+            .map { "(subpath \(quoted($0)))" }.joined(separator: " ")
         let anywhere = "/\\.git"
         let heads = "index[^/]*|HEAD|ORIG_HEAD|FETCH_HEAD|MERGE_HEAD|MERGE_MSG|MERGE_MODE|MERGE_RR|AUTO_MERGE"
             + "|COMMIT_EDITMSG|CHERRY_PICK_HEAD|REVERT_HEAD|packed-refs|shallow"
         rules.append("(deny file-write* (regex #\"\(anywhere)(/.*)?$\"))")
         rules.append(
-            "(allow file-write* (regex #\"\(anywhere)/(objects|refs|logs|rebase-merge|rebase-apply|sequencer)(/.*)?$\") "
-                + "(regex #\"\(anywhere)/(\(heads))(\\.lock)?$\"))")
+            "(allow file-write* (require-all (require-any \(places)) (require-any (regex #\"\(anywhere)/(objects|refs|logs|rebase-merge|rebase-apply|sequencer)(/.*)?$\") "
+                + "(regex #\"\(anywhere)/(\(heads))(\\.lock)?$\"))))")
         // The folder itself and the folders above it stay where they are: moved to a
         // temporary directory, the folder would be outside every rule written for it.
         var ancestors: [String] = []
@@ -117,6 +121,19 @@ public struct Sandbox: Sendable {
             + Self.secretFiles.map { "(literal \(quoted(home + "/" + $0)))" }
         rules.append("(deny file-read* " + secret.joined(separator: " ") + ")")
         return rules.joined(separator: "\n")
+    }
+
+    /// The `.git` folder of the repository `root` is a subfolder of, if it is one.
+    static func repository(around root: String) -> String? {
+        if FileManager.default.fileExists(atPath: root + "/.git") { return nil }
+        var folder = (root as NSString).deletingLastPathComponent
+        while folder != "/", !folder.isEmpty {
+            var isDirectory: ObjCBool = false
+            let git = folder + "/.git"
+            if FileManager.default.fileExists(atPath: git, isDirectory: &isDirectory) { return isDirectory.boolValue ? git : nil }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        return nil
     }
 
     /// A command in flight, for Ctrl-C.
